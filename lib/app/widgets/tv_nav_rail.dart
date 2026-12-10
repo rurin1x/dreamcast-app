@@ -79,6 +79,11 @@ class _RailItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final radius = BorderRadius.circular(18);
+    // The only visual state of a rail entry is whether its page is currently
+    // open, but the remote must still show where the focus went. The ring is
+    // drawn for both the selected and the other entries so pressing Left on
+    // the content visibly lands on the menu.
+    final focused = focusNode.hasFocus;
 
     return Semantics(
       button: true,
@@ -88,6 +93,10 @@ class _RailItem extends StatelessWidget {
         decoration: BoxDecoration(
           borderRadius: radius,
           color: selected ? colors.primaryContainer : Colors.transparent,
+          border: Border.all(
+            color: focused ? colors.primary : Colors.transparent,
+            width: 2.5,
+          ),
         ),
         child: Material(
           type: MaterialType.transparency,
@@ -101,9 +110,9 @@ class _RailItem extends StatelessWidget {
             borderRadius: radius,
             child: Padding(
               padding: const EdgeInsets.all(14),
-              // The only visual state of a rail entry is whether its page is
-              // currently open. No focus-dependent colours: on TV the D-pad can
-              // move fast and a leftover tint looked like a second selection.
+              // The fill still reflects only whether the page is open: a
+              // leftover focus tint looked like a second selection when the
+              // D-pad moved fast. Focus is shown by the outline above instead.
               child: Icon(
                 selected ? destination.selectedIcon : destination.icon,
                 size: 30,

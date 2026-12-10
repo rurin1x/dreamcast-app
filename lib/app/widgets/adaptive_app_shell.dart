@@ -151,7 +151,8 @@ class _AdaptiveAppShellState extends State<AdaptiveAppShell> {
     await Future<void>.delayed(const Duration(milliseconds: 250));
     if (!mounted || index >= _railFocusNodes.length) return;
     final primary = FocusManager.instance.primaryFocus;
-    final focusLost = primary == null ||
+    final focusLost =
+        primary == null ||
         primary == FocusManager.instance.rootScope ||
         primary is FocusScopeNode;
     if (focusLost) _railFocusNodes[index].requestFocus();
@@ -202,10 +203,9 @@ class _AdaptiveAppShellState extends State<AdaptiveAppShell> {
     }
     final contentLeft = contentBox.localToGlobal(Offset.zero).dx;
     final focusedLeft = focusedBox.localToGlobal(Offset.zero).dx;
-    // Content is inset by the grid padding (16 dp), so compare in logical
-    // pixels instead of raw device pixels to keep this stable on any density.
-    final ratio = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
-    final gutter = (focusedLeft - contentLeft) / ratio;
+    // Both offsets are already in logical pixels, so no density correction is
+    // needed: the grid gutter is ~10 dp on every screen.
+    final gutter = focusedLeft - contentLeft;
     return gutter < 40;
   }
 }

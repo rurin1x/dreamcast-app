@@ -11,6 +11,7 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private val pipChannelName = "dream_cast/player_pip"
+    private val deviceChannelName = "dream_cast/device"
     private var pipChannel: MethodChannel? = null
     private var pipEnabled = false
     private var pipAspectRatio = Rational(16, 9)
@@ -34,6 +35,22 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, deviceChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    // Android TV / Google TV / set-top boxes.
+                    "isTv" -> result.success(isTelevision())
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun isTelevision(): Boolean {
+        @Suppress("DEPRECATION")
+        val hasTvFeature =
+            packageManager.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
+        return packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+            hasTvFeature
     }
 
     override fun onUserLeaveHint() {

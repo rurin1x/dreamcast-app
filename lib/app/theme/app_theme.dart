@@ -46,6 +46,9 @@ final class AppTheme {
       textTheme: textTheme,
       visualDensity: VisualDensity.standard,
       splashFactory: InkSparkle.splashFactory,
+      // Gives every tappable surface a clearly visible highlight when it is
+      // reached with a D-pad / keyboard, which is essential on Android TV.
+      focusColor: scheme.primary.withValues(alpha: 0.28),
       scaffoldBackgroundColor: scheme.surface,
       appBarTheme: AppBarTheme(
         centerTitle: false,

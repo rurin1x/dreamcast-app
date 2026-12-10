@@ -1,6 +1,7 @@
 import 'package:dream_cast/app/widgets/app_empty_state.dart';
 import 'package:dream_cast/app/widgets/app_error_view.dart';
 import 'package:dream_cast/core/settings/app_ui_preferences.dart';
+import 'package:dream_cast/core/ui/tv_support.dart';
 import 'package:dream_cast/features/notifications/data/episode_notification_history_providers.dart';
 import 'package:dream_cast/features/player/data/player_providers.dart';
 import 'package:dream_cast/features/player/domain/playback_request.dart';
@@ -304,7 +305,14 @@ class _ReleaseSliverGrid extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final crossAxisCount = ref.watch(appUiPreferencesProvider).homeGridColumns;
+    final preferredColumns = ref
+        .watch(appUiPreferencesProvider)
+        .homeGridColumns;
+    final crossAxisCount = releaseColumnsFor(
+      context,
+      fallback: preferredColumns,
+    );
+    final tv = isTenFootUi(context);
 
     return SliverPadding(
       padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
@@ -314,11 +322,15 @@ class _ReleaseSliverGrid extends ConsumerWidget {
           crossAxisCount: crossAxisCount,
           mainAxisSpacing: 8,
           crossAxisSpacing: 6,
-          childAspectRatio: 0.49,
+          childAspectRatio: releaseCardAspectFor(context),
         ),
         itemBuilder: (context, index) {
           final release = releases[index];
-          return ReleaseCard(release: release, onTap: () => onTap(release));
+          return ReleaseCard(
+            release: release,
+            onTap: () => onTap(release),
+            autofocus: tv && index == 0,
+          );
         },
       ),
     );

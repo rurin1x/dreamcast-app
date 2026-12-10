@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' show FontFeature, ImageFilter;
 
 import 'package:dream_cast/core/database/database_providers.dart';
+import 'package:dream_cast/core/ui/tv_support.dart';
 import 'package:dream_cast/features/player/data/player_providers.dart';
 import 'package:dream_cast/features/player/data/player_pip_service.dart';
 import 'package:dream_cast/features/player/data/stream_preference_providers.dart';
@@ -72,6 +73,58 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   @override
   Widget build(BuildContext context) {
     final controller = _controller;
+    final tvMode = isTenFootUi(context);
+
+    final playerBody = GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: _toggleControlsVisibility,
+      onDoubleTapDown: _handleDoubleTapSeek,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Center(
+            child: _error != null
+                ? _PlayerError(error: _error!, onRetry: _retry)
+                : _isInitializing ||
+                      controller == null ||
+                      !controller.value.isInitialized
+                ? const _PlayerLoading()
+                : AspectRatio(
+                    aspectRatio: controller.value.aspectRatio,
+                    child: VideoPlayer(controller),
+                  ),
+          ),
+          if (_seekFeedbackText != null)
+            _SeekFeedback(
+              text: _seekFeedbackText!,
+              alignment: _seekFeedbackAlignment,
+            ),
+          if (controller != null)
+            _PlayerControls(
+              visible: _showControls && !_isInPip,
+              controller: controller,
+              title: _request.episode.title,
+              subtitle: displayReleaseTitle(_request.release),
+              streams: _request.streams,
+              currentStream: _currentStream,
+              onBack: _closePlayer,
+              onTogglePlay: () {
+                _togglePlay();
+                _scheduleControlsAutoHide();
+              },
+              onSeek: (position) {
+                unawaited(_seekTo(position));
+                _scheduleControlsAutoHide();
+              },
+              onSeekRelative: (offset) {
+                unawaited(_seekRelative(offset));
+                _scheduleControlsAutoHide();
+              },
+              onStreamSelected: _switchStream,
+            ),
+        ],
+      ),
+    );
 
     return PopScope(
       canPop: false,
@@ -80,58 +133,69 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       },
       child: Scaffold(
         backgroundColor: Colors.black,
-        body: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: _toggleControlsVisibility,
-          onDoubleTapDown: _handleDoubleTapSeek,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Center(
-                child: _error != null
-                    ? _PlayerError(error: _error!, onRetry: _retry)
-                    : _isInitializing ||
-                          controller == null ||
-                          !controller.value.isInitialized
-                    ? const _PlayerLoading()
-                    : AspectRatio(
-                        aspectRatio: controller.value.aspectRatio,
-                        child: VideoPlayer(controller),
-                      ),
-              ),
-              if (_seekFeedbackText != null)
-                _SeekFeedback(
-                  text: _seekFeedbackText!,
-                  alignment: _seekFeedbackAlignment,
-                ),
-              if (controller != null)
-                _PlayerControls(
-                  visible: _showControls && !_isInPip,
-                  controller: controller,
-                  title: _request.episode.title,
-                  subtitle: displayReleaseTitle(_request.release),
-                  streams: _request.streams,
-                  currentStream: _currentStream,
-                  onBack: _closePlayer,
-                  onTogglePlay: () {
-                    _togglePlay();
-                    _scheduleControlsAutoHide();
-                  },
-                  onSeek: (position) {
-                    unawaited(_seekTo(position));
-                    _scheduleControlsAutoHide();
-                  },
-                  onSeekRelative: (offset) {
-                    unawaited(_seekRelative(offset));
-                    _scheduleControlsAutoHide();
-                  },
-                  onStreamSelected: _switchStream,
-                ),
-            ],
-          ),
-        ),
+        body: tvMode
+            ? Focus(
+                autofocus: true,
+                onKeyEvent: _handleTvKeyEvent,
+                child: playerBody,
+              )
+            : playerBody,
       ),
     );
+  }
+
+  /// Remote control support: media keys always work, while D-pad/select fall
+  /// through to the focused on-screen button whenever the controls are open.
+  KeyEventResult _handleTvKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+
+    if (key == LogicalKeyboardKey.mediaPlayPause) {
+      _togglePlay();
+      _scheduleControlsAutoHide();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.mediaPlay) {
+      final controller = _controller;
+      if (controller != null && !controller.value.isPlaying) _togglePlay();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.mediaPause) {
+      final controller = _controller;
+      if (controller != null && controller.value.isPlaying) _togglePlay();
+      return KeyEventResult.handled;
+    }
+
+    final controlsVisible = _showControls && !_isInPip;
+    if (controlsVisible) return KeyEventResult.ignored;
+
+    if (key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.space ||
+        key == LogicalKeyboardKey.gameButtonA) {
+      _togglePlay();
+      _scheduleControlsAutoHide();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      unawaited(_seekRelative(const Duration(seconds: -10)));
+      _showSeekFeedback(true);
+      _scheduleControlsAutoHide();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowRight) {
+      unawaited(_seekRelative(const Duration(seconds: 10)));
+      _showSeekFeedback(false);
+      _scheduleControlsAutoHide();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowDown) {
+      _toggleControlsVisibility();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   Future<void> _initialize({

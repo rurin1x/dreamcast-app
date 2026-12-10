@@ -1,3 +1,4 @@
+import 'package:dream_cast/core/ui/tv_support.dart';
 import 'package:dream_cast/features/releases/domain/release.dart';
 import 'package:dream_cast/features/releases/presentation/widgets/release_card.dart';
 import 'package:flutter/material.dart';
@@ -21,12 +22,14 @@ class ReleaseGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
-    final crossAxisCount = switch (width) {
+    final tv = isTenFootUi(context);
+    final phoneColumns = switch (width) {
       < 420 => 3,
       < 700 => 4,
       < 1000 => 5,
       _ => 6,
     };
+    final crossAxisCount = releaseColumnsFor(context, fallback: phoneColumns);
     final itemCount = releases.length + (footer == null ? 0 : 1);
 
     return GridView.builder(
@@ -37,7 +40,7 @@ class ReleaseGrid extends StatelessWidget {
         crossAxisCount: crossAxisCount,
         mainAxisSpacing: 8,
         crossAxisSpacing: 6,
-        childAspectRatio: 0.49,
+        childAspectRatio: releaseCardAspectFor(context),
       ),
       itemBuilder: (context, index) {
         if (index >= releases.length) {
@@ -47,6 +50,7 @@ class ReleaseGrid extends StatelessWidget {
         return ReleaseCard(
           release: release,
           onTap: () => onReleaseTap(release),
+          autofocus: tv && index == 0,
         );
       },
     );

@@ -1,5 +1,6 @@
 import 'package:dream_cast/app/widgets/app_empty_state.dart';
 import 'package:dream_cast/app/widgets/app_error_view.dart';
+import 'package:dream_cast/core/ui/tv_support.dart';
 import 'package:dream_cast/features/releases/domain/release.dart';
 import 'package:dream_cast/features/releases/presentation/widgets/release_card.dart';
 import 'package:dream_cast/features/releases/presentation/widgets/release_skeletons.dart';
@@ -59,6 +60,7 @@ class ScheduleScreen extends ConsumerWidget {
                         '/release/${release.id}',
                         extra: release,
                       ),
+                      autofocusFirst: isTenFootUi(context) && day == schedule.days.first,
                     ),
                   ),
                 const SliverToBoxAdapter(child: SizedBox(height: 24)),
@@ -77,10 +79,15 @@ class ScheduleScreen extends ConsumerWidget {
 }
 
 class _ScheduleDaySection extends StatelessWidget {
-  const _ScheduleDaySection({required this.day, required this.onTap});
+  const _ScheduleDaySection({
+    required this.day,
+    required this.onTap,
+    this.autofocusFirst = false,
+  });
 
   final ReleaseScheduleDay day;
   final ValueChanged<DreamRelease> onTap;
+  final bool autofocusFirst;
 
   @override
   Widget build(BuildContext context) {
@@ -127,6 +134,7 @@ class _ScheduleDaySection extends StatelessWidget {
                     child: ReleaseCard(
                       release: release,
                       onTap: () => onTap(release),
+                      autofocus: autofocusFirst && index == 0,
                     ),
                   );
                 },

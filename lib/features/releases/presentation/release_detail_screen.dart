@@ -1,6 +1,6 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dream_cast/app/widgets/app_error_view.dart';
 import 'package:dream_cast/core/database/app_database.dart';
+import 'package:dream_cast/core/ui/tv_support.dart';
 import 'package:dream_cast/features/downloads/data/download_providers.dart';
 import 'package:dream_cast/features/downloads/data/download_service.dart';
 import 'package:dream_cast/features/library/data/release_bookmark_providers.dart';
@@ -16,6 +16,11 @@ import 'package:dream_cast/features/releases/presentation/widgets/release_poster
 import 'package:dream_cast/features/releases/presentation/widgets/stale_cache_banner.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+/// Poster next to the title: twice the old 108dp on wide (TV) screens, still
+/// compact on phones.
+double _detailPosterWidth(BuildContext context) =>
+    (MediaQuery.sizeOf(context).width * 0.30).clamp(108.0, 216.0);
 
 class ReleaseDetailScreen extends ConsumerStatefulWidget {
   const ReleaseDetailScreen({required this.release, super.key});
@@ -37,6 +42,8 @@ class _ReleaseDetailScreenState extends ConsumerState<ReleaseDetailScreen> {
     return Scaffold(
       floatingActionButton: detailState.maybeWhen(
         data: (data) => FloatingActionButton.extended(
+          // On TV the remote should immediately be able to start playback.
+          autofocus: isTenFootUi(context),
           onPressed: () => _showEpisodeList(context, data.value),
           icon: const Icon(Icons.play_arrow),
           label: const Text('Смотреть'),
@@ -102,50 +109,14 @@ class _HeaderSliver extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final imageUrl =
-        detail?.thumbnailUrl ?? release.wallUrl ?? release.posterUrl;
-
     return SliverAppBar(
       pinned: true,
-      expandedHeight: 280,
       title: Text(
         detail == null
             ? displayReleaseTitle(release)
             : displayDetailTitle(detail!),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-      ),
-      flexibleSpace: FlexibleSpaceBar(
-        background: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (imageUrl != null)
-              CachedNetworkImage(
-                imageUrl: imageUrl,
-                fit: BoxFit.cover,
-                color: Colors.black.withValues(alpha: 0.26),
-                colorBlendMode: BlendMode.darken,
-              )
-            else
-              ColoredBox(
-                color: Theme.of(context).colorScheme.surfaceContainerHighest,
-              ),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Colors.transparent,
-                    Theme.of(
-                      context,
-                    ).colorScheme.surface.withValues(alpha: 0.92),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -178,10 +149,10 @@ class _DetailBody extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               SizedBox(
-                width: 108,
+                width: _detailPosterWidth(context),
                 child: ReleasePoster(
                   imageUrl: detail.thumbnailUrl ?? release.posterUrl,
-                  borderRadius: 12,
+                  borderRadius: 14,
                 ),
               ),
               const SizedBox(width: 16),
@@ -887,7 +858,7 @@ class _DetailSkeleton extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 SizedBox(
-                  width: 108,
+                  width: _detailPosterWidth(context),
                   child: ReleasePoster(imageUrl: release.posterUrl),
                 ),
                 const SizedBox(width: 16),

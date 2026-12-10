@@ -4,6 +4,7 @@ import 'package:dream_cast/app/theme/app_theme.dart';
 import 'package:dream_cast/core/database/database_providers.dart';
 import 'package:dream_cast/core/logging/riverpod_logger.dart';
 import 'package:dream_cast/core/settings/settings_providers.dart';
+import 'package:dream_cast/core/ui/tv_support.dart';
 import 'package:dream_cast/features/notifications/data/episode_notification_history_providers.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
@@ -27,7 +28,10 @@ class DreamCastApp extends StatelessWidget {
         sharedPreferencesProvider.overrideWithValue(bootstrap.preferences),
         appDatabaseProvider.overrideWithValue(bootstrap.database),
       ],
-      child: const _DreamCastMaterialApp(),
+      child: TvModeScope(
+        isTelevision: bootstrap.deviceFormFactor.isTelevision,
+        child: const _DreamCastMaterialApp(),
+      ),
     );
   }
 }

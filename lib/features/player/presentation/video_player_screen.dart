@@ -151,7 +151,15 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
-        if (!didPop) unawaited(_closePlayer());
+        if (didPop) return;
+        // On a TV the first remote Back press only dismisses the on-screen
+        // controls, so they disappear the moment the user asks for it. The
+        // second press (or the on-screen arrow) exits the player.
+        if (_showControls && !_isInPip) {
+          _hideControlsNow();
+          return;
+        }
+        unawaited(_closePlayer());
       },
       child: Scaffold(
         backgroundColor: Colors.black,
@@ -464,12 +472,19 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
 
   void _toggleControlsVisibility() {
     if (_showControls) {
-      _controlsHideTimer?.cancel();
-      setState(() => _showControls = false);
-      _restoreRootFocus();
+      _hideControlsNow();
       return;
     }
     _showControlsNow();
+  }
+
+  /// Hides the controls at once and returns the remote to the root node, so the
+  /// very next `OK` toggles playback instead of pressing an invisible button.
+  void _hideControlsNow() {
+    _controlsHideTimer?.cancel();
+    if (!_showControls) return;
+    setState(() => _showControls = false);
+    _restoreRootFocus();
   }
 
   void _showControlsNow() {
@@ -495,7 +510,12 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
 
   void _scheduleControlsAutoHide() {
     _controlsHideTimer?.cancel();
-    _controlsHideTimer = Timer(const Duration(seconds: 10), () {
+    // A remote is used intermittently and the overlay is bulky on a TV, so it
+    // goes away sooner there than it does for touch users.
+    final delay = isTenFootUi(context)
+        ? const Duration(seconds: 5)
+        : const Duration(seconds: 10);
+    _controlsHideTimer = Timer(delay, () {
       if (!mounted) return;
       // While a sheet sits on top of the player its own focus must be kept, so
       // the controls stay visible (behind the barrier) instead of vanishing

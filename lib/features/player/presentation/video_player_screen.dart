@@ -757,6 +757,9 @@ class _PlayerControls extends StatelessWidget {
                   subtitle: subtitle,
                   compact: compact,
                   currentStream: currentStream,
+                  decodedHeight: value.isInitialized
+                      ? value.size.height.round()
+                      : 0,
                   onBack: onBack,
                   onQualityTap: () => _showQualitySheet(context),
                 ),
@@ -934,6 +937,7 @@ class _TopBar extends StatelessWidget {
     required this.subtitle,
     required this.compact,
     required this.currentStream,
+    required this.decodedHeight,
     required this.onBack,
     required this.onQualityTap,
   });
@@ -942,6 +946,11 @@ class _TopBar extends StatelessWidget {
   final String subtitle;
   final bool compact;
   final DreamStream? currentStream;
+
+  /// Height of the frame the decoder is really producing, in pixels. It is 0
+  /// until the first frame arrives.
+  final int decodedHeight;
+
   final VoidCallback onBack;
   final VoidCallback onQualityTap;
 
@@ -997,7 +1006,8 @@ class _TopBar extends StatelessWidget {
           tooltip: 'Качество',
           label: stream == null
               ? 'Поток'
-              : '${_streamLabel(stream.type)} ${stream.quality}p',
+              : '${_streamLabel(stream.type)} '
+                    '${_effectiveQuality(stream.quality, decodedHeight)}p',
           icon: Icons.high_quality_outlined,
           compact: compact,
           onPressed: onQualityTap,
@@ -1425,6 +1435,15 @@ String _streamLabel(DreamStreamType type) {
     DreamStreamType.audio => 'Аудио',
     DreamStreamType.unknown => 'Поток',
   };
+}
+
+/// The nominal stream quality can promise more than the device is able to
+/// decode: an adaptive AV1 playlist on a TV without an AV1 decoder drops to its
+/// 480p rendition while the URL still says 1080p. Showing the decoded height
+/// keeps the badge honest instead of blaming the stream for a wrong number.
+int _effectiveQuality(int nominal, int decodedHeight) {
+  if (decodedHeight <= 0) return nominal;
+  return decodedHeight < nominal ? decodedHeight : nominal;
 }
 
 String _formatDuration(Duration duration) {

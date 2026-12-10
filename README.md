@@ -1,5 +1,4 @@
 <p align="center">
-  <img src="icon.png" width="96" height="96" alt="Dream Cast app icon">
 </p>
 
 <h1 align="center">Dream Cast</h1>
@@ -53,6 +52,11 @@ Dream Cast может быть недоступен в некоторых стр
 
 <p align="center">
   <img src="screenshots/player.jpg" width="90%">
+</p>
+
+<p align="center">
+  <img src="screenshots/tv-home.png" width="90%">
+  <img src="screenshots/tv-details.png" width="90%">
 </p>
 
 ## Что умеет

@@ -1,9 +1,12 @@
+import 'package:dream_cast/core/ui/tv_focus_ring.dart';
+import 'package:dream_cast/core/ui/tv_support.dart';
 import 'package:dream_cast/features/player/data/player_providers.dart';
 import 'package:dream_cast/features/player/data/stream_preference_providers.dart';
 import 'package:dream_cast/features/player/domain/playback_request.dart';
 import 'package:dream_cast/features/releases/domain/release.dart';
 import 'package:dream_cast/features/releases/presentation/widgets/stale_cache_banner.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -30,66 +33,146 @@ class StreamSelectionSheet extends ConsumerStatefulWidget {
 
 class _StreamSelectionSheetState extends ConsumerState<StreamSelectionSheet> {
   bool _rememberChoice = false;
+  final _streamNodes = <String, FocusNode>{};
+
+  @override
+  void dispose() {
+    for (final node in _streamNodes.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  String _keyOf(DreamStream stream, int index) => '$index|${stream.url}';
+
+  FocusNode _nodeOf(DreamStream stream, int index) => _streamNodes.putIfAbsent(
+    _keyOf(stream, index),
+    () => FocusNode(debugLabel: 'stream-${stream.type.name}-${stream.quality}'),
+  );
+
+  /// Entering a scrollable with the D-pad is a dead end: the scrollable owns a
+  /// focus node whose rectangle covers every row, so the directional search
+  /// stops there. On a TV the rows are therefore chained manually.
+  KeyEventResult _handleVerticalKey(List<DreamStream> streams, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    final down = key == LogicalKeyboardKey.arrowDown;
+    final up = key == LogicalKeyboardKey.arrowUp;
+    if ((!down && !up) || streams.isEmpty) return KeyEventResult.ignored;
+
+    final primary = FocusManager.instance.primaryFocus;
+    int? current;
+    for (var index = 0; index < streams.length; index++) {
+      if (_streamNodes[_keyOf(streams[index], index)] == primary) {
+        current = index;
+        break;
+      }
+    }
+
+    if (current == null) {
+      if (!down) return KeyEventResult.ignored;
+      _nodeOf(streams.first, 0).requestFocus();
+      return KeyEventResult.handled;
+    }
+
+    final next = current + (down ? 1 : -1);
+    if (next < 0) return KeyEventResult.ignored;
+    if (next >= streams.length) return KeyEventResult.handled;
+    _nodeOf(streams[next], next).requestFocus();
+    return KeyEventResult.handled;
+  }
 
   @override
   Widget build(BuildContext context) {
     final preference = ref.watch(preferredStreamTechnologyProvider);
     final streams = sortStreamsByPreference(widget.streams, preference);
     final theme = Theme.of(context);
+    final isTv = isTenFootUi(context);
+
+    final children = <Widget>[
+      Text(
+        widget.episode.title,
+        style: theme.textTheme.titleLarge?.copyWith(
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      const SizedBox(height: 8),
+      if (widget.isStale) const StaleCacheBanner(),
+      TvFocusOutline(
+        borderRadius: BorderRadius.circular(18),
+        child: Material(
+          color: theme.colorScheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(16),
+          clipBehavior: Clip.antiAlias,
+          child: CheckboxListTile(
+            value: _rememberChoice,
+            onChanged: (value) {
+              setState(() => _rememberChoice = value ?? false);
+              if (value == true) _showRememberNotice(context);
+            },
+            secondary: const Icon(Icons.check_circle_outline),
+            title: const Text('Запомнить выбор по умолчанию'),
+            subtitle: Text(
+              preference == PreferredStreamTechnology.none
+                  ? 'Технология будет сохранена после выбора потока.'
+                  : 'Сейчас по умолчанию: ${preference.label}',
+            ),
+            controlAffinity: ListTileControlAffinity.leading,
+          ),
+        ),
+      ),
+      const SizedBox(height: 8),
+      for (var index = 0; index < streams.length; index++)
+        TvFocusOutline(
+          borderRadius: BorderRadius.circular(18),
+          child: ListTile(
+            focusNode: isTv ? _nodeOf(streams[index], index) : null,
+            // On a TV the remote should land on the first stream right away,
+            // so `OK` starts playback instead of toggling the checkbox.
+            autofocus: isTv && index == 0,
+            leading: Icon(
+              technologyFromStreamType(streams[index].type) == preference
+                  ? Icons.verified_outlined
+                  : Icons.play_circle_outline,
+            ),
+            title: Text(
+              '${_streamTypeLabel(streams[index].type)} • '
+              '${streams[index].quality}p',
+            ),
+            subtitle: Text(
+              streams[index].url.host,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            onTap: () => _openStream(context, ref, streams[index]),
+          ),
+        ),
+    ];
+
+    final content = isTv
+        ? SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children,
+            ),
+          )
+        : ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+            children: children,
+          );
 
     return SafeArea(
-      child: ListView(
-        shrinkWrap: true,
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-        children: [
-          Text(
-            widget.episode.title,
-            style: theme.textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 8),
-          if (widget.isStale) const StaleCacheBanner(),
-          Material(
-            color: theme.colorScheme.surfaceContainerHigh,
-            borderRadius: BorderRadius.circular(16),
-            clipBehavior: Clip.antiAlias,
-            child: CheckboxListTile(
-              value: _rememberChoice,
-              onChanged: (value) {
-                setState(() => _rememberChoice = value ?? false);
-                if (value == true) _showRememberNotice(context);
-              },
-              secondary: const Icon(Icons.check_circle_outline),
-              title: const Text('Запомнить выбор по умолчанию'),
-              subtitle: Text(
-                preference == PreferredStreamTechnology.none
-                    ? 'Технология будет сохранена после выбора потока.'
-                    : 'Сейчас по умолчанию: ${preference.label}',
-              ),
-              controlAffinity: ListTileControlAffinity.leading,
-            ),
-          ),
-          const SizedBox(height: 8),
-          for (final stream in streams)
-            ListTile(
-              leading: Icon(
-                technologyFromStreamType(stream.type) == preference
-                    ? Icons.verified_outlined
-                    : Icons.play_circle_outline,
-              ),
-              title: Text(
-                '${_streamTypeLabel(stream.type)} • ${stream.quality}p',
-              ),
-              subtitle: Text(
-                stream.url.host,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              onTap: () => _openStream(context, ref, stream),
-            ),
-        ],
-      ),
+      child: isTv
+          ? Focus(
+              canRequestFocus: false,
+              onKeyEvent: (node, event) => _handleVerticalKey(streams, event),
+              child: content,
+            )
+          : content,
     );
   }
 

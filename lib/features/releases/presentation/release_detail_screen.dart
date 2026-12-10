@@ -1,5 +1,7 @@
 import 'package:dream_cast/app/widgets/app_error_view.dart';
 import 'package:dream_cast/core/database/app_database.dart';
+import 'package:dream_cast/core/ui/tv_focus_ring.dart';
+import 'package:dream_cast/core/ui/tv_segmented_button.dart';
 import 'package:dream_cast/core/ui/tv_support.dart';
 import 'package:dream_cast/features/downloads/data/download_providers.dart';
 import 'package:dream_cast/features/downloads/data/download_service.dart';
@@ -15,6 +17,7 @@ import 'package:dream_cast/features/releases/presentation/widgets/metadata_chip.
 import 'package:dream_cast/features/releases/presentation/widgets/release_poster.dart';
 import 'package:dream_cast/features/releases/presentation/widgets/stale_cache_banner.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 /// Poster next to the title: twice the old 108dp on wide (TV) screens, still
@@ -38,18 +41,21 @@ class _ReleaseDetailScreenState extends ConsumerState<ReleaseDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final detailState = ref.watch(releaseDetailProvider(widget.release));
+    final isTv = isTenFootUi(context);
 
     return Scaffold(
-      floatingActionButton: detailState.maybeWhen(
-        data: (data) => FloatingActionButton.extended(
-          // On TV the remote should immediately be able to start playback.
-          autofocus: isTenFootUi(context),
-          onPressed: () => _showEpisodeList(context, data.value),
-          icon: const Icon(Icons.play_arrow),
-          label: const Text('Смотреть'),
-        ),
-        orElse: () => null,
-      ),
+      // A floating button can not be reached with a D-pad once the focus has
+      // left it, so on a TV the same action lives inside the scrollable body.
+      floatingActionButton: isTv
+          ? null
+          : detailState.maybeWhen(
+              data: (data) => FloatingActionButton.extended(
+                onPressed: () => _showEpisodeList(context, data.value),
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('Смотреть'),
+              ),
+              orElse: () => null,
+            ),
       body: detailState.when(
         loading: () => _DetailSkeleton(release: widget.release),
         error: (error, stackTrace) => CustomScrollView(
@@ -76,6 +82,9 @@ class _ReleaseDetailScreenState extends ConsumerState<ReleaseDetailScreen> {
                   release: widget.release,
                   detail: detail,
                   expanded: _descriptionExpanded,
+                  onWatch: isTv
+                      ? () => _showEpisodeList(context, detail)
+                      : null,
                   onToggleDescription: () {
                     setState(
                       () => _descriptionExpanded = !_descriptionExpanded,
@@ -83,7 +92,7 @@ class _ReleaseDetailScreenState extends ConsumerState<ReleaseDetailScreen> {
                   },
                 ),
               ),
-              const SliverToBoxAdapter(child: SizedBox(height: 104)),
+              SliverToBoxAdapter(child: SizedBox(height: isTv ? 24 : 104)),
             ],
           );
         },
@@ -128,6 +137,7 @@ class _DetailBody extends StatelessWidget {
     required this.detail,
     required this.expanded,
     required this.onToggleDescription,
+    this.onWatch,
   });
 
   final DreamRelease release;
@@ -135,113 +145,165 @@ class _DetailBody extends StatelessWidget {
   final bool expanded;
   final VoidCallback onToggleDescription;
 
+  /// Set on TV, where the play action has to sit inside the scrollable body to
+  /// stay reachable with a D-pad.
+  final VoidCallback? onWatch;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final description = detail.description ?? release.description;
+    final watchAction = onWatch;
+    final isTv = watchAction != null;
+
+    final poster = SizedBox(
+      width: _detailPosterWidth(context),
+      child: ReleasePoster(
+        imageUrl: detail.thumbnailUrl ?? release.posterUrl,
+        borderRadius: 14,
+      ),
+    );
+
+    final meta = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          displayDetailTitle(detail),
+          style: theme.textTheme.titleLarge?.copyWith(
+            fontWeight: FontWeight.w800,
+            height: 1.1,
+          ),
+        ),
+        if (release.originalTitle.isNotEmpty &&
+            release.originalTitle != displayDetailTitle(detail)) ...[
+          const SizedBox(height: 4),
+          Text(
+            release.originalTitle,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 7,
+          runSpacing: 7,
+          children: [
+            if (release.currentEpisodes != null)
+              MetadataChip(
+                icon: Icons.video_library_outlined,
+                label: '${release.currentEpisodes} серий',
+              ),
+            if (release.rating != null)
+              MetadataChip(icon: Icons.star_outline, label: release.rating!),
+            if (release.year != null)
+              MetadataChip(
+                icon: Icons.calendar_today_outlined,
+                label: '${release.year}',
+              ),
+            if (release.type != null)
+              MetadataChip(icon: Icons.movie_outlined, label: release.type!),
+          ],
+        ),
+      ],
+    );
+
+    final actions = Row(
+      children: [
+        if (watchAction != null) ...[
+          SizedBox(
+            width: 260,
+            child: FilledButton.icon(
+              autofocus: true,
+              onPressed: watchAction,
+              icon: const Icon(Icons.play_arrow),
+              label: const Text('Смотреть'),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(64, 56),
+                textStyle: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+        ],
+        Expanded(child: _BookmarkStatusButton(release: release)),
+        const SizedBox(width: 10),
+        _EpisodeNotificationButton(release: release),
+      ],
+    );
+
+    final descriptionBlock = description?.trim().isNotEmpty == true
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const SizedBox(height: 18),
+              Text(
+                'Описание',
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                description!,
+                maxLines: expanded ? null : 8,
+                overflow: expanded
+                    ? TextOverflow.visible
+                    : TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium?.copyWith(height: 1.36),
+              ),
+              TextButton(
+                onPressed: onToggleDescription,
+                child: Text(expanded ? 'Свернуть' : 'Показать полностью'),
+              ),
+            ],
+          )
+        : null;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                width: _detailPosterWidth(context),
-                child: ReleasePoster(
-                  imageUrl: detail.thumbnailUrl ?? release.posterUrl,
-                  borderRadius: 14,
+      // On a TV the poster stays on the left, and the title, the metadata, the
+      // actions and the description share the right column. That keeps the text
+      // at a readable width and puts the description right under the buttons.
+      child: isTv
+          ? Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                poster,
+                const SizedBox(width: 20),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      meta,
+                      const SizedBox(height: 14),
+                      actions,
+                      if (descriptionBlock != null) descriptionBlock,
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
+              ],
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      displayDetailTitle(detail),
-                      style: theme.textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w800,
-                        height: 1.1,
-                      ),
-                    ),
-                    if (release.originalTitle.isNotEmpty &&
-                        release.originalTitle !=
-                            displayDetailTitle(detail)) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        release.originalTitle,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 7,
-                      runSpacing: 7,
-                      children: [
-                        if (release.currentEpisodes != null)
-                          MetadataChip(
-                            icon: Icons.video_library_outlined,
-                            label: '${release.currentEpisodes} серий',
-                          ),
-                        if (release.rating != null)
-                          MetadataChip(
-                            icon: Icons.star_outline,
-                            label: release.rating!,
-                          ),
-                        if (release.year != null)
-                          MetadataChip(
-                            icon: Icons.calendar_today_outlined,
-                            label: '${release.year}',
-                          ),
-                        if (release.type != null)
-                          MetadataChip(
-                            icon: Icons.movie_outlined,
-                            label: release.type!,
-                          ),
-                      ],
-                    ),
+                    poster,
+                    const SizedBox(width: 16),
+                    Expanded(child: meta),
                   ],
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(child: _BookmarkStatusButton(release: release)),
-              const SizedBox(width: 10),
-              _EpisodeNotificationButton(release: release),
-            ],
-          ),
-          if (description?.trim().isNotEmpty == true) ...[
-            const SizedBox(height: 18),
-            Text(
-              'Описание',
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w700,
-              ),
+                const SizedBox(height: 14),
+                actions,
+                if (descriptionBlock != null) descriptionBlock,
+              ],
             ),
-            const SizedBox(height: 8),
-            Text(
-              description!,
-              maxLines: expanded ? null : 8,
-              overflow: expanded ? TextOverflow.visible : TextOverflow.ellipsis,
-              style: theme.textTheme.bodyMedium?.copyWith(height: 1.36),
-            ),
-            TextButton(
-              onPressed: onToggleDescription,
-              child: Text(expanded ? 'Свернуть' : 'Показать полностью'),
-            ),
-          ],
-        ],
-      ),
     );
   }
 }
@@ -259,75 +321,80 @@ class _BookmarkStatusButton extends ConsumerWidget {
     final controller = ref.read(releaseBookmarkProvider(releaseId).notifier);
     final label = status?.label ?? 'Добавить в закладки';
 
-    return PopupMenuButton<Object>(
-      tooltip: 'Закладки',
-      position: PopupMenuPosition.under,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-      onSelected: (value) {
-        if (value == _BookmarkAction.remove) {
-          controller.remove();
-        } else if (value is ReleaseBookmarkStatus) {
-          controller.setStatus(value, release: release);
-        }
-      },
-      itemBuilder: (context) => [
-        for (final value in ReleaseBookmarkStatus.values)
-          PopupMenuItem<Object>(
-            value: value,
+    return TvFocusOutline(
+      borderRadius: BorderRadius.circular(20),
+      child: PopupMenuButton<Object>(
+        tooltip: 'Закладки',
+        position: PopupMenuPosition.under,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        onSelected: (value) {
+          if (value == _BookmarkAction.remove) {
+            controller.remove();
+          } else if (value is ReleaseBookmarkStatus) {
+            controller.setStatus(value, release: release);
+          }
+        },
+        itemBuilder: (context) => [
+          for (final value in ReleaseBookmarkStatus.values)
+            PopupMenuItem<Object>(
+              value: value,
+              child: Row(
+                children: [
+                  Icon(
+                    status == value ? Icons.check : Icons.bookmark_border,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 12),
+                  Text(value.label),
+                ],
+              ),
+            ),
+          const PopupMenuDivider(),
+          const PopupMenuItem<Object>(
+            value: _BookmarkAction.remove,
             child: Row(
               children: [
-                Icon(
-                  status == value ? Icons.check : Icons.bookmark_border,
-                  size: 20,
-                ),
-                const SizedBox(width: 12),
-                Text(value.label),
+                Icon(Icons.delete_outline, size: 20),
+                SizedBox(width: 12),
+                Text('Удалить'),
               ],
             ),
           ),
-        const PopupMenuDivider(),
-        const PopupMenuItem<Object>(
-          value: _BookmarkAction.remove,
-          child: Row(
-            children: [
-              Icon(Icons.delete_outline, size: 20),
-              SizedBox(width: 12),
-              Text('Удалить'),
-            ],
-          ),
-        ),
-      ],
-      child: Material(
-        color: theme.colorScheme.secondaryContainer,
-        borderRadius: BorderRadius.circular(18),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-            child: Row(
-              children: [
-                Icon(
-                  status == null ? Icons.bookmark_add_outlined : Icons.bookmark,
-                  color: theme.colorScheme.onSecondaryContainer,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      color: theme.colorScheme.onSecondaryContainer,
-                      fontWeight: FontWeight.w700,
+        ],
+        child: Material(
+          color: theme.colorScheme.secondaryContainer,
+          borderRadius: BorderRadius.circular(18),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+              child: Row(
+                children: [
+                  Icon(
+                    status == null
+                        ? Icons.bookmark_add_outlined
+                        : Icons.bookmark,
+                    color: theme.colorScheme.onSecondaryContainer,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        color: theme.colorScheme.onSecondaryContainer,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Icon(
-                  Icons.keyboard_arrow_down,
-                  color: theme.colorScheme.onSecondaryContainer,
-                ),
-              ],
+                  const SizedBox(width: 8),
+                  Icon(
+                    Icons.keyboard_arrow_down,
+                    color: theme.colorScheme.onSecondaryContainer,
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -350,26 +417,29 @@ class _EpisodeNotificationButton extends ConsumerWidget {
       episodeNotificationSubscriptionProvider(release.id),
     );
 
-    return Tooltip(
-      message: enabled ? 'Уведомления включены' : 'Уведомлять о новых сериях',
-      child: Material(
-        color: enabled
-            ? theme.colorScheme.primaryContainer
-            : theme.colorScheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(18),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: () => _toggle(context, ref, enabled),
-          child: SizedBox(
-            width: 56,
-            height: 50,
-            child: Icon(
-              enabled
-                  ? Icons.notifications_active
-                  : Icons.notifications_none_outlined,
-              color: enabled
-                  ? theme.colorScheme.onPrimaryContainer
-                  : theme.colorScheme.onSurfaceVariant,
+    return TvFocusOutline(
+      borderRadius: BorderRadius.circular(20),
+      child: Tooltip(
+        message: enabled ? 'Уведомления включены' : 'Уведомлять о новых сериях',
+        child: Material(
+          color: enabled
+              ? theme.colorScheme.primaryContainer
+              : theme.colorScheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(18),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () => _toggle(context, ref, enabled),
+            child: SizedBox(
+              width: 56,
+              height: 50,
+              child: Icon(
+                enabled
+                    ? Icons.notifications_active
+                    : Icons.notifications_none_outlined,
+                color: enabled
+                    ? theme.colorScheme.onPrimaryContainer
+                    : theme.colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
         ),
@@ -419,6 +489,63 @@ class _EpisodeListSheet extends ConsumerStatefulWidget {
 
 class _EpisodeListSheetState extends ConsumerState<_EpisodeListSheet> {
   bool _ascending = true;
+  final _rowNodes = <String, FocusNode>{};
+
+  /// The D-pad can not walk into a [ListView] from above: the scrollable owns a
+  /// focus node whose rectangle covers every row, so the directional search
+  /// lands on it and then has nowhere to go. The rows are therefore connected
+  /// manually, while the scrollable itself is never focused.
+  KeyEventResult _handleVerticalKey(
+    List<DreamEpisode> visible,
+    KeyEvent event,
+  ) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    final down = key == LogicalKeyboardKey.arrowDown;
+    final up = key == LogicalKeyboardKey.arrowUp;
+    if ((!down && !up) || visible.isEmpty) return KeyEventResult.ignored;
+
+    final primary = FocusManager.instance.primaryFocus;
+    final ids = visible.map((episode) => episode.id).toList();
+    String? current;
+    for (final entry in _rowNodes.entries) {
+      if (entry.value == primary) {
+        current = entry.key;
+        break;
+      }
+    }
+
+    if (current == null) {
+      if (!down) return KeyEventResult.ignored;
+      _focusRow(ids.first);
+      return KeyEventResult.handled;
+    }
+
+    final index = ids.indexOf(current);
+    final next = index + (down ? 1 : -1);
+    if (next < 0) return KeyEventResult.ignored;
+    if (next >= ids.length) return KeyEventResult.handled;
+    _focusRow(ids[next]);
+    return KeyEventResult.handled;
+  }
+
+  void _focusRow(String episodeId) {
+    final node = _rowNodes.putIfAbsent(
+      episodeId,
+      () => FocusNode(debugLabel: 'episode-row-$episodeId'),
+    );
+    node.requestFocus();
+  }
+
+  @override
+  void dispose() {
+    for (final node in _rowNodes.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -443,23 +570,23 @@ class _EpisodeListSheetState extends ConsumerState<_EpisodeListSheet> {
                       ),
                     ),
                   ),
-                  SegmentedButton<bool>(
+                  TvSegmentedButton<bool>(
                     showSelectedIcon: false,
                     segments: const [
-                      ButtonSegment(
+                      TvSegment(
                         value: true,
                         tooltip: 'По возрастанию',
-                        icon: Icon(Icons.arrow_downward, size: 18),
+                        icon: Icons.arrow_downward,
                       ),
-                      ButtonSegment(
+                      TvSegment(
                         value: false,
                         tooltip: 'По убыванию',
-                        icon: Icon(Icons.arrow_upward, size: 18),
+                        icon: Icons.arrow_upward,
                       ),
                     ],
-                    selected: {_ascending},
+                    selected: _ascending,
                     onSelectionChanged: (value) {
-                      setState(() => _ascending = value.first);
+                      setState(() => _ascending = value);
                     },
                   ),
                   const SizedBox(width: 8),
@@ -512,15 +639,31 @@ class _EpisodeListSheetState extends ConsumerState<_EpisodeListSheet> {
                       Expanded(
                         child: visible.isEmpty && offlineOnly
                             ? const _OfflineEpisodesEmptyState()
-                            : ListView.separated(
-                                padding: const EdgeInsets.only(bottom: 12),
-                                itemCount: visible.length,
-                                separatorBuilder: (context, index) =>
-                                    const Divider(height: 1, indent: 72),
-                                itemBuilder: (context, index) => _EpisodeRow(
-                                  release: widget.detail.release,
-                                  episode: visible[index],
-                                  episodeQueue: queue,
+                            : Focus(
+                                canRequestFocus: false,
+                                onKeyEvent: (node, event) =>
+                                    _handleVerticalKey(visible, event),
+                                child: ListView.separated(
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  itemCount: visible.length,
+                                  separatorBuilder: (context, index) =>
+                                      const Divider(height: 1, indent: 72),
+                                  itemBuilder: (context, index) => _EpisodeRow(
+                                    release: widget.detail.release,
+                                    episode: visible[index],
+                                    episodeQueue: queue,
+                                    focusNode: isTenFootUi(context)
+                                        ? _rowNodes.putIfAbsent(
+                                            visible[index].id,
+                                            () => FocusNode(
+                                              debugLabel:
+                                                  'episode-row-${visible[index].id}',
+                                            ),
+                                          )
+                                        : null,
+                                    autofocus:
+                                        isTenFootUi(context) && index == 0,
+                                  ),
                                 ),
                               ),
                       ),
@@ -615,11 +758,15 @@ class _EpisodeRow extends ConsumerWidget {
     required this.release,
     required this.episode,
     required this.episodeQueue,
+    this.focusNode,
+    this.autofocus = false,
   });
 
   final DreamRelease release;
   final DreamEpisode episode;
   final List<DreamEpisode> episodeQueue;
+  final FocusNode? focusNode;
+  final bool autofocus;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -634,7 +781,9 @@ class _EpisodeRow extends ConsumerWidget {
     );
     final download = downloadState.value;
 
-    return ListTile(
+    final row = ListTile(
+      focusNode: focusNode,
+      autofocus: autofocus,
       minVerticalPadding: 10,
       leading: _EpisodeNumberBadge(episode.ordinal),
       title: Text(episode.title, maxLines: 2, overflow: TextOverflow.ellipsis),
@@ -679,6 +828,14 @@ class _EpisodeRow extends ConsumerWidget {
         episodeQueue: episodeQueue,
       ),
     );
+
+    return focusNode == null
+        ? row
+        : TvFocusRing(
+            focusNode: focusNode!,
+            borderRadius: BorderRadius.circular(14),
+            child: row,
+          );
   }
 
   String _progressLabel(ContinueWatchingItem? entry) {

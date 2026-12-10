@@ -1,6 +1,7 @@
 import 'package:dream_cast/app/widgets/app_error_view.dart';
 import 'package:dream_cast/core/database/app_database.dart';
 import 'package:dream_cast/core/database/database_providers.dart';
+import 'package:dream_cast/core/ui/tv_segmented_button.dart';
 import 'package:dream_cast/features/downloads/data/download_providers.dart';
 import 'package:dream_cast/features/downloads/data/download_service.dart';
 import 'package:dream_cast/features/player/data/player_providers.dart';
@@ -156,22 +157,22 @@ class _EpisodeToolbar extends StatelessWidget {
             ),
           ),
           const Spacer(),
-          SegmentedButton<bool>(
+          TvSegmentedButton<bool>(
             showSelectedIcon: false,
             segments: const [
-              ButtonSegment(
+              TvSegment(
                 value: true,
                 tooltip: 'По возрастанию',
-                icon: Icon(Icons.arrow_downward, size: 18),
+                icon: Icons.arrow_downward,
               ),
-              ButtonSegment(
+              TvSegment(
                 value: false,
                 tooltip: 'По убыванию',
-                icon: Icon(Icons.arrow_upward, size: 18),
+                icon: Icons.arrow_upward,
               ),
             ],
-            selected: {ascending},
-            onSelectionChanged: (value) => onSortChanged(value.first),
+            selected: ascending,
+            onSelectionChanged: onSortChanged,
           ),
           const SizedBox(width: 8),
           IconButton.filledTonal(

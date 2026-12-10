@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' show FontFeature, ImageFilter;
 
 import 'package:dream_cast/core/database/database_providers.dart';
+import 'package:dream_cast/core/ui/tv_focus_ring.dart';
 import 'package:dream_cast/core/ui/tv_support.dart';
 import 'package:dream_cast/features/player/data/player_providers.dart';
 import 'package:dream_cast/features/player/data/player_pip_service.dart';
@@ -46,6 +47,12 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   Alignment _seekFeedbackAlignment = Alignment.centerRight;
   Object? _error;
 
+  /// Focus anchor used while the controls are hidden: arrow keys are handled
+  /// here. When the controls open, focus moves to the pause button so the
+  /// remote can walk through the on-screen buttons.
+  final _rootFocusNode = FocusNode(debugLabel: 'player-root');
+  final _playFocusNode = FocusNode(debugLabel: 'player-play');
+
   @override
   void initState() {
     super.initState();
@@ -66,6 +73,8 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     unawaited(PlayerPipService.setEnabled(enabled: false));
     _controller?.removeListener(_onControllerChanged);
     _controller?.dispose();
+    _rootFocusNode.dispose();
+    _playFocusNode.dispose();
     if (!_playerModeExited) unawaited(_exitPlayerMode(saveProgress: false));
     super.dispose();
   }
@@ -103,6 +112,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
             _PlayerControls(
               visible: _showControls && !_isInPip,
               controller: controller,
+              playFocusNode: _playFocusNode,
               title: _request.episode.title,
               subtitle: displayReleaseTitle(_request.release),
               streams: _request.streams,
@@ -135,6 +145,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         backgroundColor: Colors.black,
         body: tvMode
             ? Focus(
+                focusNode: _rootFocusNode,
                 autofocus: true,
                 onKeyEvent: _handleTvKeyEvent,
                 child: playerBody,
@@ -166,8 +177,13 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       return KeyEventResult.handled;
     }
 
+    // The D-pad only drives the on-screen buttons while one of them owns the
+    // focus. Otherwise `OK`/seek keep working on the root node, even if the
+    // controls happen to be visible.
     final controlsVisible = _showControls && !_isInPip;
-    if (controlsVisible) return KeyEventResult.ignored;
+    if (controlsVisible && !_rootFocusNode.hasPrimaryFocus) {
+      return KeyEventResult.ignored;
+    }
 
     if (key == LogicalKeyboardKey.select ||
         key == LogicalKeyboardKey.enter ||
@@ -216,7 +232,12 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     final old = _controller;
     old?.removeListener(_onControllerChanged);
     await old?.dispose();
-
+    // Start the auto-hide countdown and put the remote on the pause button.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_showControls) return;
+      if (!isTenFootUi(context)) return;
+      _showControlsNow();
+    });
     try {
       final VideoPlayerController controller;
       if (stream.url.isScheme('file')) {
@@ -415,6 +436,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     if (_showControls) {
       _controlsHideTimer?.cancel();
       setState(() => _showControls = false);
+      _restoreRootFocus();
       return;
     }
     _showControlsNow();
@@ -424,13 +446,33 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     if (!mounted) return;
     setState(() => _showControls = true);
     _scheduleControlsAutoHide();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_showControls) return;
+      if (_playFocusNode.context != null) _playFocusNode.requestFocus();
+    });
+  }
+
+  /// Puts the focus back on the node that handles remote keys, so the next
+  /// `OK` toggles playback instead of activating an invisible button.
+  void _restoreRootFocus() {
+    if (!mounted || _rootFocusNode.context == null) return;
+    // A modal sheet (quality picker, stream picker) may be on top of the
+    // player route. Stealing the focus back would leave the sheet without a
+    // visible ring, so the remote would silently stop working there.
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    _rootFocusNode.requestFocus();
   }
 
   void _scheduleControlsAutoHide() {
     _controlsHideTimer?.cancel();
     _controlsHideTimer = Timer(const Duration(seconds: 10), () {
       if (!mounted) return;
+      // While a sheet sits on top of the player its own focus must be kept, so
+      // the controls stay visible (behind the barrier) instead of vanishing
+      // and leaving the remote with nothing to control.
+      if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
       setState(() => _showControls = false);
+      _restoreRootFocus();
     });
   }
 
@@ -596,6 +638,7 @@ class _PlayerControls extends StatelessWidget {
   const _PlayerControls({
     required this.visible,
     required this.controller,
+    required this.playFocusNode,
     required this.title,
     required this.subtitle,
     required this.streams,
@@ -609,6 +652,7 @@ class _PlayerControls extends StatelessWidget {
 
   final bool visible;
   final VideoPlayerController controller;
+  final FocusNode playFocusNode;
   final String title;
   final String subtitle;
   final List<DreamStream> streams;
@@ -672,6 +716,7 @@ class _PlayerControls extends StatelessWidget {
                   child: _CenterTransportControls(
                     isPlaying: value.isPlaying,
                     compact: compact,
+                    playFocusNode: playFocusNode,
                     onTogglePlay: onTogglePlay,
                     onSeekRelative: onSeekRelative,
                   ),
@@ -697,37 +742,135 @@ class _PlayerControls extends StatelessWidget {
       context: context,
       showDragHandle: true,
       backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-      builder: (context) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.only(bottom: 16),
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: Text(
-                'Качество потока',
-                style: Theme.of(
-                  context,
-                ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
-              ),
-            ),
-            for (final stream in streams)
-              ListTile(
-                selected: stream == currentStream,
-                onTap: () => onStreamSelected(stream),
-                leading: Icon(
-                  stream == currentStream
-                      ? Icons.radio_button_checked
-                      : Icons.radio_button_unchecked,
-                ),
-                title: Text(
-                  '${_streamLabel(stream.type)} • ${stream.quality}p',
-                ),
-                subtitle: Text(stream.url.host),
-              ),
-          ],
+      builder: (context) => _QualitySheet(
+        streams: streams,
+        currentStream: currentStream,
+        onStreamSelected: onStreamSelected,
+      ),
+    );
+  }
+}
+
+/// Stream picker for the player.
+///
+/// On a TV the rows are chained manually: a [ListView] owns an internal focus
+/// node whose rectangle covers every row, so the D-pad stops on it and no ring
+/// is drawn anywhere.
+class _QualitySheet extends StatefulWidget {
+  const _QualitySheet({
+    required this.streams,
+    required this.currentStream,
+    required this.onStreamSelected,
+  });
+
+  final List<DreamStream> streams;
+  final DreamStream? currentStream;
+  final ValueChanged<DreamStream> onStreamSelected;
+
+  @override
+  State<_QualitySheet> createState() => _QualitySheetState();
+}
+
+class _QualitySheetState extends State<_QualitySheet> {
+  final _nodes = <int, FocusNode>{};
+
+  FocusNode _nodeOf(int index) =>
+      _nodes.putIfAbsent(index, () => FocusNode(debugLabel: 'quality-$index'));
+
+  @override
+  void dispose() {
+    for (final node in _nodes.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  KeyEventResult _handleKey(KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    final down = key == LogicalKeyboardKey.arrowDown;
+    final up = key == LogicalKeyboardKey.arrowUp;
+    if (!down && !up) return KeyEventResult.ignored;
+
+    final primary = FocusManager.instance.primaryFocus;
+    int? current;
+    for (final entry in _nodes.entries) {
+      if (entry.value == primary) {
+        current = entry.key;
+        break;
+      }
+    }
+    if (current == null) return KeyEventResult.ignored;
+
+    final next = current + (down ? 1 : -1);
+    if (next < 0 || next >= widget.streams.length) {
+      return KeyEventResult.handled;
+    }
+    _nodeOf(next).requestFocus();
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isTv = isTenFootUi(context);
+    final rows = <Widget>[
+      Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+        child: Text(
+          'Качество потока',
+          style: Theme.of(
+            context,
+          ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
         ),
       ),
+      for (var index = 0; index < widget.streams.length; index++)
+        TvFocusOutline(
+          borderRadius: BorderRadius.circular(18),
+          child: ListTile(
+            focusNode: isTv ? _nodeOf(index) : null,
+            selected: widget.streams[index] == widget.currentStream,
+            // The remote lands on the active stream, so `OK` is predictable
+            // right after the sheet opens.
+            autofocus: isTv && widget.streams[index] == widget.currentStream,
+            onTap: () => widget.onStreamSelected(widget.streams[index]),
+            leading: Icon(
+              widget.streams[index] == widget.currentStream
+                  ? Icons.radio_button_checked
+                  : Icons.radio_button_unchecked,
+            ),
+            title: Text(
+              '${_streamLabel(widget.streams[index].type)} • '
+              '${widget.streams[index].quality}p',
+            ),
+            subtitle: Text(widget.streams[index].url.host),
+          ),
+        ),
+    ];
+
+    final content = isTv
+        ? SingleChildScrollView(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: rows,
+            ),
+          )
+        : ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.only(bottom: 16),
+            children: rows,
+          );
+
+    return SafeArea(
+      child: isTv
+          ? Focus(
+              canRequestFocus: false,
+              onKeyEvent: (node, event) => _handleKey(event),
+              child: content,
+            )
+          : content,
     );
   }
 }
@@ -815,12 +958,14 @@ class _CenterTransportControls extends StatelessWidget {
   const _CenterTransportControls({
     required this.isPlaying,
     required this.compact,
+    required this.playFocusNode,
     required this.onTogglePlay,
     required this.onSeekRelative,
   });
 
   final bool isPlaying;
   final bool compact;
+  final FocusNode playFocusNode;
   final VoidCallback onTogglePlay;
   final ValueChanged<Duration> onSeekRelative;
 
@@ -844,6 +989,7 @@ class _CenterTransportControls extends StatelessWidget {
           tooltip: isPlaying ? 'Пауза' : 'Воспроизвести',
           icon: isPlaying ? Icons.pause : Icons.play_arrow,
           onPressed: onTogglePlay,
+          focusNode: playFocusNode,
           size: playSize,
           iconSize: compact ? 42 : 50,
           accent: true,
@@ -962,6 +1108,7 @@ class _FloatingIconButton extends StatelessWidget {
     required this.size,
     this.iconSize = 28,
     this.accent = false,
+    this.focusNode,
   });
 
   final String tooltip;
@@ -970,33 +1117,38 @@ class _FloatingIconButton extends StatelessWidget {
   final double size;
   final double iconSize;
   final bool accent;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
 
-    return Tooltip(
-      message: tooltip,
-      child: SizedBox.square(
-        dimension: size,
-        child: Material(
-          color: accent
-              ? colors.primary.withValues(alpha: 0.86)
-              : Colors.black.withValues(alpha: 0.42),
-          shape: CircleBorder(
-            side: BorderSide(
-              color: accent
-                  ? colors.primaryContainer.withValues(alpha: 0.38)
-                  : Colors.white.withValues(alpha: 0.13),
+    return TvFocusOutline(
+      borderRadius: BorderRadius.circular(size / 2 + 2.5),
+      child: Tooltip(
+        message: tooltip,
+        child: SizedBox.square(
+          dimension: size,
+          child: Material(
+            color: accent
+                ? colors.primary.withValues(alpha: 0.86)
+                : Colors.black.withValues(alpha: 0.42),
+            shape: CircleBorder(
+              side: BorderSide(
+                color: accent
+                    ? colors.primaryContainer.withValues(alpha: 0.38)
+                    : Colors.white.withValues(alpha: 0.13),
+              ),
             ),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: onPressed,
-            child: Icon(
-              icon,
-              color: accent ? colors.onPrimary : Colors.white,
-              size: iconSize,
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              focusNode: focusNode,
+              onTap: onPressed,
+              child: Icon(
+                icon,
+                color: accent ? colors.onPrimary : Colors.white,
+                size: iconSize,
+              ),
             ),
           ),
         ),
@@ -1022,37 +1174,40 @@ class _FloatingTextButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: Material(
-        color: Colors.black.withValues(alpha: 0.42),
-        clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(999),
-          side: BorderSide(color: Colors.white.withValues(alpha: 0.13)),
-        ),
-        child: InkWell(
-          onTap: onPressed,
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: compact ? 12 : 16,
-              vertical: compact ? 12 : 16,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, color: Colors.white, size: compact ? 20 : 22),
-                if (!compact) ...[
-                  const SizedBox(width: 8),
-                  Text(
-                    label,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w800,
+    return TvFocusOutline(
+      borderRadius: BorderRadius.circular(999),
+      child: Tooltip(
+        message: tooltip,
+        child: Material(
+          color: Colors.black.withValues(alpha: 0.42),
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(999),
+            side: BorderSide(color: Colors.white.withValues(alpha: 0.13)),
+          ),
+          child: InkWell(
+            onTap: onPressed,
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: compact ? 12 : 16,
+                vertical: compact ? 12 : 16,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, color: Colors.white, size: compact ? 20 : 22),
+                  if (!compact) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      label,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
-                  ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ),

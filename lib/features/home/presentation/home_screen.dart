@@ -1,6 +1,7 @@
 import 'package:dream_cast/app/widgets/app_empty_state.dart';
 import 'package:dream_cast/app/widgets/app_error_view.dart';
 import 'package:dream_cast/core/settings/app_ui_preferences.dart';
+import 'package:dream_cast/core/ui/tv_segmented_button.dart';
 import 'package:dream_cast/core/ui/tv_support.dart';
 import 'package:dream_cast/features/notifications/data/episode_notification_history_providers.dart';
 import 'package:dream_cast/features/player/data/player_providers.dart';
@@ -271,22 +272,18 @@ class _GridSettingsSheet extends ConsumerWidget {
               ),
             ),
             const SizedBox(height: 16),
-            SegmentedButton<int>(
+            TvSegmentedButton<int>(
               segments: const [
-                ButtonSegment(
+                TvSegment(
                   value: 3,
-                  icon: Icon(Icons.view_column_outlined),
-                  label: Text('3'),
+                  icon: Icons.view_column_outlined,
+                  label: '3',
                 ),
-                ButtonSegment(
-                  value: 4,
-                  icon: Icon(Icons.grid_view),
-                  label: Text('4'),
-                ),
+                TvSegment(value: 4, icon: Icons.grid_view, label: '4'),
               ],
-              selected: {columns},
-              onSelectionChanged: (selection) {
-                controller.setHomeGridColumns(selection.first);
+              selected: columns,
+              onSelectionChanged: (value) {
+                controller.setHomeGridColumns(value);
                 Navigator.pop(context);
               },
             ),

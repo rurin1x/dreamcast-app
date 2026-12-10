@@ -5,6 +5,8 @@ import 'dart:ui' show FontFeature, ImageFilter;
 import 'package:dream_cast/core/database/database_providers.dart';
 import 'package:dream_cast/core/ui/tv_focus_ring.dart';
 import 'package:dream_cast/core/ui/tv_support.dart';
+import 'package:dream_cast/features/cast/application/cast_session_controller.dart';
+import 'package:dream_cast/features/cast/presentation/cast_sheet.dart';
 import 'package:dream_cast/features/player/data/player_providers.dart';
 import 'package:dream_cast/features/player/data/player_pip_service.dart';
 import 'package:dream_cast/features/player/data/stream_preference_providers.dart';
@@ -63,11 +65,15 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     onKeyEvent: _handleSeekSliderKey,
   );
 
+  final _castController = CastSessionController();
+  bool _castWasActive = false;
+
   @override
   void initState() {
     super.initState();
     _request = widget.request;
     _currentStream = _request.initialStream;
+    _castController.addListener(_onCastChanged);
     PlayerPipService.setModeChangedHandler(_handlePipModeChanged);
     unawaited(_enterPlayerMode());
     unawaited(_initialize(stream: _request.initialStream, resume: true));
@@ -79,6 +85,8 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     _uiTimer?.cancel();
     _controlsHideTimer?.cancel();
     _seekFeedbackTimer?.cancel();
+    _castController.removeListener(_onCastChanged);
+    _castController.dispose();
     PlayerPipService.setModeChangedHandler(null);
     unawaited(PlayerPipService.setEnabled(enabled: false));
     _controller?.removeListener(_onControllerChanged);
@@ -143,6 +151,9 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
                 _scheduleControlsAutoHide();
               },
               onStreamSelected: _switchStream,
+              showCast: !tvMode,
+              castActive: _castController.isCasting,
+              onCast: () => unawaited(_openCastSheet()),
             ),
         ],
       ),
@@ -439,6 +450,28 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     });
   }
 
+  void _onCastChanged() {
+    final active = _castController.isCasting;
+    if (active && !_castWasActive) {
+      final controller = _controller;
+      if (controller != null) unawaited(controller.pause());
+    }
+    _castWasActive = active;
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _openCastSheet() async {
+    final stream = _currentStream;
+    if (stream == null) return;
+    await showCastSheet(
+      context,
+      controller: _castController,
+      source: stream.url,
+      headers: stream.headers,
+      title: _request.episode.title,
+    );
+  }
+
   Future<void> _closePlayer() async {
     if (_isClosing) return;
     _isClosing = true;
@@ -699,6 +732,9 @@ class _PlayerControls extends StatelessWidget {
     required this.onSeek,
     required this.onSeekRelative,
     required this.onStreamSelected,
+    required this.showCast,
+    required this.castActive,
+    required this.onCast,
   });
 
   final bool visible;
@@ -714,6 +750,9 @@ class _PlayerControls extends StatelessWidget {
   final ValueChanged<Duration> onSeek;
   final ValueChanged<Duration> onSeekRelative;
   final ValueChanged<DreamStream> onStreamSelected;
+  final bool showCast;
+  final bool castActive;
+  final VoidCallback onCast;
 
   @override
   Widget build(BuildContext context) {
@@ -762,6 +801,9 @@ class _PlayerControls extends StatelessWidget {
                       : 0,
                   onBack: onBack,
                   onQualityTap: () => _showQualitySheet(context),
+                  showCast: showCast,
+                  castActive: castActive,
+                  onCastTap: onCast,
                 ),
                 const Spacer(),
                 AnimatedScale(
@@ -940,6 +982,9 @@ class _TopBar extends StatelessWidget {
     required this.decodedHeight,
     required this.onBack,
     required this.onQualityTap,
+    required this.showCast,
+    required this.castActive,
+    required this.onCastTap,
   });
 
   final String title;
@@ -953,6 +998,9 @@ class _TopBar extends StatelessWidget {
 
   final VoidCallback onBack;
   final VoidCallback onQualityTap;
+  final bool showCast;
+  final bool castActive;
+  final VoidCallback onCastTap;
 
   @override
   Widget build(BuildContext context) {
@@ -1002,6 +1050,19 @@ class _TopBar extends StatelessWidget {
           ),
         ),
         SizedBox(width: compact ? 8 : 12),
+        if (showCast) ...[
+          _FloatingIconButton(
+            tooltip: castActive
+                ? 'Трансляция включена'
+                : 'Транслировать на телевизор',
+            icon: castActive ? Icons.cast_connected : Icons.cast,
+            onPressed: onCastTap,
+            size: compact ? 48 : 56,
+            iconSize: compact ? 24 : 26,
+            accent: castActive,
+          ),
+          SizedBox(width: compact ? 8 : 12),
+        ],
         _FloatingTextButton(
           tooltip: 'Качество',
           label: stream == null

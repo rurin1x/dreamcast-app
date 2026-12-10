@@ -56,6 +56,10 @@ dependencies:
   workmanager: ^0.10.10
   flutter_local_notifications: ^23.0.4
   flutter_foreground_task: ^11.0.3
+  # Casting: ffmpeg decodes AV1 and re-encodes it to HEVC on the phone so the
+  # stream can be handed to a Chromecast. The "full" build is the smallest one
+  # that ships both dav1d (fast AV1 decoding) and TLS for https sources.
+  ffmpeg_kit_flutter_new_full: ^3.0.0
 
 dev_dependencies:
   flutter_test:

@@ -53,6 +53,16 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   final _rootFocusNode = FocusNode(debugLabel: 'player-root');
   final _playFocusNode = FocusNode(debugLabel: 'player-play');
 
+  /// The seek slider is focusable so the remote can scrub with left/right, but
+  /// the Slider itself would eat `Up`/`Down` (they change the value in the
+  /// traditional navigation mode Chromecast reports), leaving the remote stuck
+  /// on the progress bar. Intercepting the vertical keys here sends the focus
+  /// back to the transport row instead.
+  late final FocusNode _seekFocusNode = FocusNode(
+    debugLabel: 'player-seek',
+    onKeyEvent: _handleSeekSliderKey,
+  );
+
   @override
   void initState() {
     super.initState();
@@ -75,6 +85,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     _controller?.dispose();
     _rootFocusNode.dispose();
     _playFocusNode.dispose();
+    _seekFocusNode.dispose();
     if (!_playerModeExited) unawaited(_exitPlayerMode(saveProgress: false));
     super.dispose();
   }
@@ -113,6 +124,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
               visible: _showControls && !_isInPip,
               controller: controller,
               playFocusNode: _playFocusNode,
+              seekFocusNode: _seekFocusNode,
               title: _request.episode.title,
               subtitle: displayReleaseTitle(_request.release),
               streams: _request.streams,
@@ -212,6 +224,24 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
+  }
+
+  /// Vertical D-pad presses on the progress bar must never change the position:
+  /// they return the focus to the play/pause button instead.
+  KeyEventResult _handleSeekSliderKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key != LogicalKeyboardKey.arrowUp &&
+        key != LogicalKeyboardKey.arrowDown) {
+      return KeyEventResult.ignored;
+    }
+    if (_playFocusNode.context != null) {
+      _playFocusNode.requestFocus();
+    }
+    _scheduleControlsAutoHide();
+    return KeyEventResult.handled;
   }
 
   Future<void> _initialize({
@@ -639,6 +669,7 @@ class _PlayerControls extends StatelessWidget {
     required this.visible,
     required this.controller,
     required this.playFocusNode,
+    required this.seekFocusNode,
     required this.title,
     required this.subtitle,
     required this.streams,
@@ -653,6 +684,7 @@ class _PlayerControls extends StatelessWidget {
   final bool visible;
   final VideoPlayerController controller;
   final FocusNode playFocusNode;
+  final FocusNode seekFocusNode;
   final String title;
   final String subtitle;
   final List<DreamStream> streams;
@@ -727,6 +759,7 @@ class _PlayerControls extends StatelessWidget {
                   duration: value.duration,
                   compact: compact,
                   accentColor: colors.primary,
+                  focusNode: seekFocusNode,
                   onSeek: onSeek,
                 ),
               ],
@@ -1014,6 +1047,7 @@ class _BottomControls extends StatelessWidget {
     required this.compact,
     required this.accentColor,
     required this.onSeek,
+    this.focusNode,
   });
 
   final Duration position;
@@ -1021,6 +1055,7 @@ class _BottomControls extends StatelessWidget {
   final bool compact;
   final Color accentColor;
   final ValueChanged<Duration> onSeek;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -1033,36 +1068,40 @@ class _BottomControls extends StatelessWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Row(
-          children: [
-            _TimeLabel(_formatDuration(position)),
-            Expanded(
-              child: SliderTheme(
-                data: SliderTheme.of(context).copyWith(
-                  trackHeight: compact ? 5 : 7,
-                  thumbShape: RoundSliderThumbShape(
-                    enabledThumbRadius: compact ? 6 : 7,
+        TvFocusOutline(
+          borderRadius: BorderRadius.circular(12),
+          child: Row(
+            children: [
+              _TimeLabel(_formatDuration(position)),
+              Expanded(
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: compact ? 5 : 7,
+                    thumbShape: RoundSliderThumbShape(
+                      enabledThumbRadius: compact ? 6 : 7,
+                    ),
+                    overlayShape: RoundSliderOverlayShape(
+                      overlayRadius: compact ? 18 : 22,
+                    ),
+                    activeTrackColor: accentColor,
+                    inactiveTrackColor: Colors.white.withValues(alpha: 0.26),
+                    thumbColor: accentColor,
+                    overlayColor: accentColor.withValues(alpha: 0.18),
                   ),
-                  overlayShape: RoundSliderOverlayShape(
-                    overlayRadius: compact ? 18 : 22,
+                  child: Slider(
+                    focusNode: focusNode,
+                    min: 0,
+                    max: max,
+                    value: value,
+                    onChanged: (next) {
+                      onSeek(Duration(milliseconds: next.round()));
+                    },
                   ),
-                  activeTrackColor: accentColor,
-                  inactiveTrackColor: Colors.white.withValues(alpha: 0.26),
-                  thumbColor: accentColor,
-                  overlayColor: accentColor.withValues(alpha: 0.18),
-                ),
-                child: Slider(
-                  min: 0,
-                  max: max,
-                  value: value,
-                  onChanged: (next) {
-                    onSeek(Duration(milliseconds: next.round()));
-                  },
                 ),
               ),
-            ),
-            _TimeLabel(_formatDuration(duration)),
-          ],
+              _TimeLabel(_formatDuration(duration)),
+            ],
+          ),
         ),
       ],
     );

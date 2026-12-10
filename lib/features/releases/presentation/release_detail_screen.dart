@@ -22,8 +22,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 /// Poster next to the title: twice the old 108dp on wide (TV) screens, still
 /// compact on phones.
-double _detailPosterWidth(BuildContext context) =>
-    (MediaQuery.sizeOf(context).width * 0.30).clamp(108.0, 216.0);
+///
+/// On a TV the poster is sized from the screen height, so its bottom edge sits
+/// just above the bottom of the screen instead of leaving a tall empty gap.
+double _detailPosterWidth(BuildContext context) {
+  final size = MediaQuery.sizeOf(context);
+  if (isTenFootUi(context)) {
+    // App bar + the body top padding + a small breathing gap below.
+    final available = size.height - 88;
+    return (available / 1.5).clamp(216.0, 360.0);
+  }
+  return (size.width * 0.30).clamp(108.0, 216.0);
+}
 
 class ReleaseDetailScreen extends ConsumerStatefulWidget {
   const ReleaseDetailScreen({required this.release, super.key});
@@ -92,7 +102,7 @@ class _ReleaseDetailScreenState extends ConsumerState<ReleaseDetailScreen> {
                   },
                 ),
               ),
-              SliverToBoxAdapter(child: SizedBox(height: isTv ? 24 : 104)),
+              SliverToBoxAdapter(child: SizedBox(height: isTv ? 8 : 104)),
             ],
           );
         },
@@ -230,7 +240,10 @@ class _DetailBody extends StatelessWidget {
           ),
           const SizedBox(width: 10),
         ],
-        Expanded(child: _BookmarkStatusButton(release: release)),
+        if (isTv)
+          _BookmarkStatusButton(release: release)
+        else
+          Expanded(child: _BookmarkStatusButton(release: release)),
         const SizedBox(width: 10),
         _EpisodeNotificationButton(release: release),
       ],
@@ -320,6 +333,70 @@ class _BookmarkStatusButton extends ConsumerWidget {
     final status = ref.watch(releaseBookmarkProvider(releaseId));
     final controller = ref.read(releaseBookmarkProvider(releaseId).notifier);
     final label = status?.label ?? 'Добавить в закладки';
+    // On a TV the label does not fit next to the notification bell, and only an
+    // icon keeps the row balanced; the tooltip still explains the action.
+    final isTv = isTenFootUi(context);
+
+    final button = Material(
+      color: theme.colorScheme.secondaryContainer,
+      borderRadius: BorderRadius.circular(18),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: isTv ? () => _showStatusSheet(context, status) : null,
+        child: isTv
+            ? SizedBox(
+                width: 56,
+                height: 50,
+                child: Icon(
+                  status == null ? Icons.bookmark_add_outlined : Icons.bookmark,
+                  color: theme.colorScheme.onSecondaryContainer,
+                ),
+              )
+            : Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 13,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      status == null
+                          ? Icons.bookmark_add_outlined
+                          : Icons.bookmark,
+                      color: theme.colorScheme.onSecondaryContainer,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          color: theme.colorScheme.onSecondaryContainer,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Icon(
+                      Icons.keyboard_arrow_down,
+                      color: theme.colorScheme.onSecondaryContainer,
+                    ),
+                  ],
+                ),
+              ),
+      ),
+    );
+
+    // A popup menu can not draw a focus outline around its entries and its
+    // Material highlight is invisible from the sofa, so on a TV the choices are
+    // shown in a sheet instead.
+    if (isTv) {
+      return TvFocusOutline(
+        borderRadius: BorderRadius.circular(20),
+        child: Tooltip(message: label, child: button),
+      );
+    }
 
     return TvFocusOutline(
       borderRadius: BorderRadius.circular(20),
@@ -361,44 +438,170 @@ class _BookmarkStatusButton extends ConsumerWidget {
             ),
           ),
         ],
-        child: Material(
-          color: theme.colorScheme.secondaryContainer,
-          borderRadius: BorderRadius.circular(18),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-              child: Row(
-                children: [
-                  Icon(
-                    status == null
-                        ? Icons.bookmark_add_outlined
-                        : Icons.bookmark,
-                    color: theme.colorScheme.onSecondaryContainer,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        color: theme.colorScheme.onSecondaryContainer,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Icon(
-                    Icons.keyboard_arrow_down,
-                    color: theme.colorScheme.onSecondaryContainer,
-                  ),
-                ],
-              ),
-            ),
-          ),
+        child: button,
+      ),
+    );
+  }
+
+  void _showStatusSheet(BuildContext context, ReleaseBookmarkStatus? status) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      // Five entries do not fit into the default 9/16 sheet on a 540 dp tall
+      // TV, so the sheet is allowed to grow to its natural height.
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+      builder: (context) =>
+          _BookmarkStatusSheet(release: release, status: status),
+    );
+  }
+}
+
+/// Bookmark picker for the TV. The rows are chained by hand for the same reason
+/// as in the quality and episode sheets: a scrollable would swallow the D-pad.
+class _BookmarkStatusSheet extends ConsumerStatefulWidget {
+  const _BookmarkStatusSheet({required this.release, required this.status});
+
+  final DreamRelease release;
+  final ReleaseBookmarkStatus? status;
+
+  @override
+  ConsumerState<_BookmarkStatusSheet> createState() =>
+      _BookmarkStatusSheetState();
+}
+
+class _BookmarkStatusSheetState extends ConsumerState<_BookmarkStatusSheet> {
+  /// `null` stands for the «Удалить» entry.
+  final _choices = <ReleaseBookmarkStatus?>[
+    ...ReleaseBookmarkStatus.values,
+    null,
+  ];
+  final _nodes = <int, FocusNode>{};
+  final _rowKeys = <int, GlobalKey>{};
+
+  FocusNode _nodeOf(int index) =>
+      _nodes.putIfAbsent(index, () => FocusNode(debugLabel: 'bookmark-$index'));
+
+  GlobalKey _keyOf(int index) => _rowKeys.putIfAbsent(
+    index,
+    () => GlobalKey(debugLabel: 'bookmark-$index'),
+  );
+
+  @override
+  void dispose() {
+    for (final node in _nodes.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  KeyEventResult _handleKey(KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    final down = key == LogicalKeyboardKey.arrowDown;
+    final up = key == LogicalKeyboardKey.arrowUp;
+    if (!down && !up) return KeyEventResult.ignored;
+
+    final primary = FocusManager.instance.primaryFocus;
+    int? current;
+    for (final entry in _nodes.entries) {
+      if (entry.value == primary) {
+        current = entry.key;
+        break;
+      }
+    }
+    if (current == null) return KeyEventResult.ignored;
+
+    final next = current + (down ? 1 : -1);
+    if (next < 0 || next >= _choices.length) {
+      return KeyEventResult.handled;
+    }
+    _nodeOf(next).requestFocus();
+    // The sheet can still be shorter than its content on a low-end TV: keep
+    // the row that just got the focus on screen, otherwise the ring vanishes.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = _rowKeys[next]?.currentContext;
+      if (context == null) return;
+      Scrollable.ensureVisible(
+        context,
+        alignment: 0.5,
+        duration: const Duration(milliseconds: 120),
+      );
+    });
+    return KeyEventResult.handled;
+  }
+
+  void _select(ReleaseBookmarkStatus? value) {
+    final controller = ref.read(
+      releaseBookmarkProvider(widget.release.id).notifier,
+    );
+    if (value == null) {
+      controller.remove();
+    } else {
+      controller.setStatus(value, release: widget.release);
+    }
+    Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isTv = isTenFootUi(context);
+    final rows = <Widget>[
+      Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+        child: Text(
+          'Закладки',
+          style: Theme.of(
+            context,
+          ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
         ),
       ),
+      for (var index = 0; index < _choices.length; index++)
+        TvFocusOutline(
+          key: _keyOf(index),
+          borderRadius: BorderRadius.circular(18),
+          child: ListTile(
+            focusNode: isTv ? _nodeOf(index) : null,
+            // The remote lands on the first entry, so `OK` is predictable.
+            autofocus: isTv && index == 0,
+            visualDensity: isTv ? VisualDensity.compact : null,
+            leading: Icon(
+              _choices[index] == null
+                  ? Icons.delete_outline
+                  : _choices[index] == widget.status
+                  ? Icons.check
+                  : Icons.bookmark_border,
+            ),
+            title: Text(_choices[index]?.label ?? 'Удалить'),
+            onTap: () => _select(_choices[index]),
+          ),
+        ),
+    ];
+
+    final content = isTv
+        ? SingleChildScrollView(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: rows,
+            ),
+          )
+        : ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.only(bottom: 16),
+            children: rows,
+          );
+
+    return SafeArea(
+      child: isTv
+          ? Focus(
+              canRequestFocus: false,
+              onKeyEvent: (node, event) => _handleKey(event),
+              child: content,
+            )
+          : content,
     );
   }
 }

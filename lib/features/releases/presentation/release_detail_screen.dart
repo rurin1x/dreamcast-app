@@ -20,20 +20,28 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+/// Padding around the scrollable detail body. Shared with the poster sizing so
+/// both stay in sync.
+const _detailBodyPadding = EdgeInsets.fromLTRB(16, 16, 16, 8);
+
 /// Poster next to the title: twice the old 108dp on wide (TV and landscape)
 /// screens, still compact on phones held upright.
 ///
-/// On a TV and in any landscape window the poster is sized from the screen
-/// height, so its bottom edge sits just above the bottom of the screen instead
-/// of leaving a tall empty gap.
+/// On a TV and in any landscape window the poster is sized from the height that
+/// is actually left between the app bar and the bottom edge of the window, so
+/// the whole artwork fits without scrolling the page.
 double _detailPosterWidth(BuildContext context) {
-  final size = MediaQuery.sizeOf(context);
+  final media = MediaQuery.of(context);
   if (usesWideDetailLayout(context)) {
-    // App bar + the body top padding + a small breathing gap below.
-    final available = size.height - 88;
-    return (available / 1.5).clamp(216.0, 360.0);
+    final available =
+        media.size.height -
+        media.padding.top -
+        media.padding.bottom -
+        kToolbarHeight -
+        _detailBodyPadding.vertical;
+    return (available / 1.5).clamp(140.0, 360.0);
   }
-  return (size.width * 0.30).clamp(108.0, 216.0);
+  return (media.size.width * 0.30).clamp(108.0, 216.0);
 }
 
 class ReleaseDetailScreen extends ConsumerStatefulWidget {
@@ -293,7 +301,7 @@ class _DetailBody extends StatelessWidget {
         : null;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+      padding: _detailBodyPadding,
       // The TV and every landscape window share one arrangement: the poster
       // stays on the left, and the title, the metadata, the actions and the
       // description share the right column. That keeps the text at a readable

@@ -20,14 +20,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-/// Poster next to the title: twice the old 108dp on wide (TV) screens, still
-/// compact on phones.
+/// Poster next to the title: twice the old 108dp on wide (TV and landscape)
+/// screens, still compact on phones held upright.
 ///
-/// On a TV the poster is sized from the screen height, so its bottom edge sits
-/// just above the bottom of the screen instead of leaving a tall empty gap.
+/// On a TV and in any landscape window the poster is sized from the screen
+/// height, so its bottom edge sits just above the bottom of the screen instead
+/// of leaving a tall empty gap.
 double _detailPosterWidth(BuildContext context) {
   final size = MediaQuery.sizeOf(context);
-  if (isTenFootUi(context)) {
+  if (usesWideDetailLayout(context)) {
     // App bar + the body top padding + a small breathing gap below.
     final available = size.height - 88;
     return (available / 1.5).clamp(216.0, 360.0);

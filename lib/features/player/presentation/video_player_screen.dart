@@ -4,6 +4,7 @@ import 'dart:ui' show FontFeature, ImageFilter;
 
 import 'package:dio/dio.dart';
 import 'package:dream_cast/core/database/database_providers.dart';
+import 'package:dream_cast/core/errors/app_exception.dart';
 import 'package:dream_cast/core/ui/tv_focus_ring.dart';
 import 'package:dream_cast/core/ui/tv_support.dart';
 import 'package:dream_cast/features/cast/application/cast_session_controller.dart';
@@ -457,10 +458,12 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       closeDialog();
       await dialogClosed;
       if (!mounted) return;
-      final message = error is HlsBundleException
-          ? error.message
-          : cancelToken.isCancelled
+      final message = cancelToken.isCancelled
           ? 'Скачивание отменено.'
+          : error is HlsBundleException
+          ? error.message
+          : error is AppException
+          ? error.message
           : 'Не удалось собрать файл: $error';
       ScaffoldMessenger.of(
         context,

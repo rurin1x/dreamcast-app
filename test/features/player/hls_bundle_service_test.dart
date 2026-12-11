@@ -135,9 +135,12 @@ void main() {
       // The 480p rendition must not be touched, and the parts are cleaned up.
       expect(server.requests.where((path) => path.contains('v480')), isEmpty);
       final bundleDir = Directory('${cache.path}/hls_bundles');
-      expect(bundleDir.listSync().map((entry) => entry.uri.pathSegments.last), [
-        'r42_eep-1_1080.mp4',
-      ]);
+      final cached = bundleDir.listSync().map(
+        (entry) => entry.uri.pathSegments.last,
+      );
+      expect(cached, hasLength(1));
+      expect(cached.single, startsWith('r42_eep-1_1080'));
+      expect(cached.single, endsWith('.mp4'));
     },
   );
 

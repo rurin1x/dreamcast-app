@@ -57,6 +57,10 @@ final class HlsBundleService {
   static const _concurrency = 4;
   static const _folderName = 'hls_bundles';
 
+  /// Bumped whenever the layout of a glued file changes: a cached file of an
+  /// older layout lacks the seek index and must be rebuilt.
+  static const _bundleVersion = 2;
+
   final Dio _dio;
   final BundleCacheRoot _cacheRoot;
 
@@ -648,7 +652,7 @@ final class HlsBundleService {
       RegExp(r'[^a-zA-Z0-9._-]'),
       '_',
     );
-    return 'r${stream.releaseId}_e${episode}_${stream.quality}';
+    return 'r${stream.releaseId}_e${episode}_${stream.quality}_v$_bundleVersion';
   }
 }
 

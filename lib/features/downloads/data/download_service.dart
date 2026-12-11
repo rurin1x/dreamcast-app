@@ -14,7 +14,12 @@ import 'package:path_provider/path_provider.dart';
 
 const downloadEpisodeTaskName = 'dream_cast_download_episode';
 const downloadEpisodeBatchTaskName = 'dream_cast_download_episode_batch';
-const _downloadForegroundPayloadKey = 'download.foreground.payload';
+
+/// Payload of the download foreground task.
+///
+/// The presence of the key also tells other features that a download owns the
+/// single foreground service of the app.
+const downloadForegroundPayloadKey = 'download.foreground.payload';
 const _downloadForegroundServiceId =
     DownloadNotificationService.activeForegroundNotificationId;
 
@@ -27,7 +32,7 @@ final class _DownloadForegroundTaskHandler extends TaskHandler {
   @override
   Future<void> onStart(DateTime timestamp, TaskStarter starter) async {
     final raw = await FlutterForegroundTask.getData<String>(
-      key: _downloadForegroundPayloadKey,
+      key: downloadForegroundPayloadKey,
     );
     if (raw == null || raw.isEmpty) {
       await FlutterForegroundTask.stopService();
@@ -49,9 +54,7 @@ final class _DownloadForegroundTaskHandler extends TaskHandler {
         await DownloadService.runBackgroundTask(input);
       }
     } finally {
-      await FlutterForegroundTask.removeData(
-        key: _downloadForegroundPayloadKey,
-      );
+      await FlutterForegroundTask.removeData(key: downloadForegroundPayloadKey);
       await FlutterForegroundTask.stopService();
     }
   }
@@ -680,7 +683,7 @@ final class DownloadService {
     }
 
     await FlutterForegroundTask.saveData(
-      key: _downloadForegroundPayloadKey,
+      key: downloadForegroundPayloadKey,
       value: jsonEncode({
         'type': type,
         'title': title,

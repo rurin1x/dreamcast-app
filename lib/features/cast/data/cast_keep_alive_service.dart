@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:dream_cast/core/logging/app_logger.dart';
+import 'package:dream_cast/features/downloads/data/download_service.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 /// Notification id of the casting foreground service.
@@ -97,15 +98,23 @@ final class CastKeepAliveService {
     }
   }
 
-  /// Stops the service only if this session started it: a running download
-  /// service belongs to the download queue.
+  /// Stops the service only if this session started it: a download that took
+  /// the service over owns it and stops it when its queue is empty.
   static Future<void> stop() async {
     if (!_startedByUs) return;
     _startedByUs = false;
     try {
-      if (await FlutterForegroundTask.isRunningService) {
-        await FlutterForegroundTask.stopService();
+      if (!await FlutterForegroundTask.isRunningService) return;
+      final download = await FlutterForegroundTask.getData<String>(
+        key: downloadForegroundPayloadKey,
+      );
+      if (download != null && download.isNotEmpty) {
+        _logger.info(
+          'Сервис занят загрузкой, трансляция его не останавливает.',
+        );
+        return;
       }
+      await FlutterForegroundTask.stopService();
     } catch (error, stackTrace) {
       _logger.warning(
         'Не удалось остановить сервис трансляции: $error',

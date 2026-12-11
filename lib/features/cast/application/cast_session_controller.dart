@@ -42,6 +42,7 @@ final class CastSessionController extends ChangeNotifier {
     required CastTarget target,
     required Uri source,
     required String title,
+    bool keepAlive = false,
   }) async {
     await stop();
     final generation = ++_generation;
@@ -78,9 +79,11 @@ final class CastSessionController extends ChangeNotifier {
       if (generation != _generation) return;
       _phase = CastPhase.casting;
       _notify();
-      // Locking the phone must not stop the stream: the local HTTP server is
-      // part of this process, so it has to stay alive in the background.
-      unawaited(CastKeepAliveService.start(title: title));
+      if (keepAlive) {
+        // Locking the phone must not stop the stream: the local HTTP server is
+        // part of this process, so it has to stay alive in the background.
+        unawaited(CastKeepAliveService.start(title: title));
+      }
       _startWatchdog(generation);
     } on Object catch (error) {
       if (generation != _generation) return;
@@ -119,7 +122,12 @@ final class CastSessionController extends ChangeNotifier {
       _notify();
       return;
     }
-    await start(target: target, source: server.uri, title: title);
+    await start(
+      target: target,
+      source: server.uri,
+      title: title,
+      keepAlive: true,
+    );
     if (_phase == CastPhase.casting) {
       _localServer = server;
     } else {

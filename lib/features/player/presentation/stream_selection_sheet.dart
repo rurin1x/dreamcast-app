@@ -238,6 +238,7 @@ class _StreamSelectionSheetState extends ConsumerState<StreamSelectionSheet> {
         playAsBundle: true,
       ),
     );
+    if (!mounted) return;
     invalidatePlaybackProgressForEpisodes(
       ref,
       release: widget.release,
@@ -270,6 +271,7 @@ class _StreamSelectionSheetState extends ConsumerState<StreamSelectionSheet> {
         episodeQueue: widget.episodeQueue,
       ),
     );
+    if (!mounted) return;
     invalidatePlaybackProgressForEpisodes(
       ref,
       release: widget.release,

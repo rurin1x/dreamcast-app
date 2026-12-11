@@ -457,6 +457,17 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     final progress = ValueNotifier<HlsBundleProgress?>(null);
 
     BuildContext? dialogContext;
+    var dialogOpen = true;
+
+    // Closing the dialog must be idempotent: "Отмена" in the dialog and the
+    // cancelled build both call it, and a second pop would close the player.
+    void closeDialog() {
+      if (!dialogOpen) return;
+      dialogOpen = false;
+      final context = dialogContext;
+      if (context != null && context.mounted) Navigator.of(context).pop();
+    }
+
     final dialogClosed = showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -466,16 +477,11 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
           progress: progress,
           onCancel: () {
             if (!cancelToken.isCancelled) cancelToken.cancel('user');
-            Navigator.of(context).pop();
+            closeDialog();
           },
         );
       },
     );
-
-    void closeDialog() {
-      final context = dialogContext;
-      if (context != null && context.mounted) Navigator.of(context).pop();
-    }
 
     try {
       final file = await _bundleService.build(

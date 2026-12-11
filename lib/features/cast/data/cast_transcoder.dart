@@ -35,9 +35,18 @@ final class CastTranscoder {
   FFmpegSession? _session;
   String? _failure;
   int _lastReportedSecond = -1;
+  int _lastTimeMs = 0;
+  double _speed = 0;
   DateTime _lastProgressAt = DateTime.now();
 
   bool get isRunning => _session != null;
+
+  /// How many seconds of video the encoder has produced so far.
+  int get transcodedSeconds =>
+      _lastReportedSecond < 0 ? 0 : _lastReportedSecond;
+
+  /// Encoder throughput relative to real time (1.0 means real time).
+  double get speed => _speed;
 
   /// Filled when ffmpeg exits with a failure: the first lines of its output.
   String? get failure => _failure;
@@ -60,6 +69,9 @@ final class CastTranscoder {
     int frameRate = 24,
   }) async {
     _failure = null;
+    _lastReportedSecond = -1;
+    _lastTimeMs = 0;
+    _speed = 0;
     _lastProgressAt = DateTime.now();
     final command = _buildCommand(
       source: source,
@@ -89,9 +101,16 @@ final class CastTranscoder {
         }
       },
       (statistics) {
-        _lastProgressAt = DateTime.now();
+        // ffmpeg calls this even when the encoder stopped advancing, so only a
+        // growing output time proves that real work is happening.
         final time = statistics.getTime();
+        if (time > 0 && time > _lastTimeMs) {
+          _lastTimeMs = time;
+          _lastProgressAt = DateTime.now();
+        }
         if (time <= 0) return;
+        final speed = statistics.getSpeed();
+        _speed = speed;
         final second = (time / 1000).floor();
         if (second == _lastReportedSecond) return;
         _lastReportedSecond = second;

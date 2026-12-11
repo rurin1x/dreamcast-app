@@ -442,6 +442,14 @@ class _SessionStatus extends StatelessWidget {
 
   final CastSessionController controller;
 
+  String _playerStateLabel(CastPlayerState state) => switch (state) {
+    CastPlayerState.playing => 'играет',
+    CastPlayerState.buffering => 'буферизация',
+    CastPlayerState.paused => 'пауза',
+    CastPlayerState.idle => 'ожидание',
+    CastPlayerState.unknown => 'нет данных',
+  };
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -453,10 +461,12 @@ class _SessionStatus extends StatelessWidget {
         controller.effectiveCodec == null
             ? 'Готовим поток…'
             : 'Перекодируем в ${controller.effectiveCodec}…',
-      CastPhase.casting =>
-        controller.playerState == CastPlayerState.buffering
-            ? 'Буферизация на «$name»…'
-            : 'Идёт трансляция на «$name»',
+      CastPhase.casting => switch (controller.playerState) {
+        CastPlayerState.playing => 'Идёт трансляция на «$name»',
+        CastPlayerState.buffering => 'Буферизация на «$name»…',
+        CastPlayerState.paused => 'Пауза на «$name»',
+        _ => 'Ждём, пока «$name» начнёт воспроизведение…',
+      },
       CastPhase.failed => 'Не удалось начать трансляцию',
       CastPhase.idle => 'Трансляция остановлена',
     };
@@ -493,6 +503,18 @@ class _SessionStatus extends StatelessWidget {
               ),
             ],
           ),
+          if (controller.phase == CastPhase.casting) ...[
+            const SizedBox(height: 10),
+            Text(
+              'ТВ: ${_playerStateLabel(controller.playerState)} · '
+              'запросов: ${controller.receiverRequests} · '
+              'перекодировано: ${controller.transcodedSeconds} с'
+              '${controller.transcodeSpeed > 0 ? ' (${controller.transcodeSpeed.toStringAsFixed(1)}×)' : ''}',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ],
           if (controller.phase == CastPhase.preparing) ...[
             const SizedBox(height: 10),
             Text(

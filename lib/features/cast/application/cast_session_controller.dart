@@ -24,7 +24,11 @@ final class CastSessionController extends ChangeNotifier {
   LocalMediaServer? _server;
   CastTranscoder? _transcoder;
   Directory? _workDir;
+  Uri? _source;
+  Map<String, String> _headers = const {};
+  String _title = '';
   StreamSubscription<CastStatus>? _statusSubscription;
+  Timer? _watchdog;
   int _generation = 0;
   bool _disposed = false;
 
@@ -33,6 +37,15 @@ final class CastSessionController extends ChangeNotifier {
   CastPhase get phase => _phase;
   CastPlayerState get playerState => _playerState;
   String? get error => _error;
+
+  /// Number of files the receiver fetched from the phone, for diagnostics.
+  int get receiverRequests => _server?.requestCount ?? 0;
+
+  /// Seconds of video produced by the transcoder so far.
+  int get transcodedSeconds => _transcoder?.transcodedSeconds ?? 0;
+
+  /// Transcoder throughput; values below 1.0 cannot sustain live playback.
+  double get transcodeSpeed => _transcoder?.speed ?? 0;
 
   /// `HEVC` or `H.264` once the transcode is running, `AV1` for passthrough.
   String? get effectiveCodec => _effectiveCodec;
@@ -53,6 +66,9 @@ final class CastSessionController extends ChangeNotifier {
     final generation = ++_generation;
     _target = target;
     _mode = mode;
+    _source = source;
+    _headers = headers;
+    _title = title;
     _error = null;
     _playerState = CastPlayerState.unknown;
     _effectiveCodec = null;
@@ -97,6 +113,7 @@ final class CastSessionController extends ChangeNotifier {
       if (generation != _generation) return;
       _phase = CastPhase.casting;
       _notify();
+      _startWatchdog(generation);
     } on Object catch (error) {
       if (generation != _generation) return;
       _error = _describe(error);
@@ -184,6 +201,106 @@ final class CastSessionController extends ChangeNotifier {
     );
   }
 
+  /// Watches a running cast: a dead encoder is retried as H.264, and a phone the
+  /// TV cannot reach is reported instead of spinning forever.
+  void _startWatchdog(int generation) {
+    _watchdog?.cancel();
+    final startedAt = DateTime.now();
+    _watchdog = Timer.periodic(const Duration(seconds: 2), (timer) {
+      if (generation != _generation || _phase != CastPhase.casting) {
+        timer.cancel();
+        return;
+      }
+      final server = _server;
+      final transcoder = _transcoder;
+      if (server == null || transcoder == null) {
+        timer.cancel();
+        return;
+      }
+      if (transcoder.failure != null || transcoder.hasStalled()) {
+        timer.cancel();
+        unawaited(_recover(generation));
+        return;
+      }
+      final waited = DateTime.now().difference(startedAt);
+      if (server.requestCount == 0 && waited > const Duration(seconds: 15)) {
+        timer.cancel();
+        unawaited(
+          _failWith(
+            'Телевизор не смог загрузить поток с телефона. Проверьте, что оба '
+            'устройства в одной сети Wi-Fi и на телефоне выключен VPN.',
+          ),
+        );
+      }
+    });
+  }
+
+  /// The HEVC encoder died mid-stream; retry as H.264 and reload the receiver.
+  Future<void> _recover(int generation) async {
+    if (generation != _generation) return;
+    final transcoder = _transcoder;
+    final workDir = _workDir;
+    final server = _server;
+    final client = _client;
+    final source = _source;
+    if (transcoder == null ||
+        workDir == null ||
+        server == null ||
+        client == null ||
+        source == null) {
+      return;
+    }
+    if (_effectiveCodec != 'HEVC') {
+      await _failWith(
+        'Перекодирование остановилось. Попробуйте режим «AV1 — как есть» '
+        'или запустите видео на телефоне.',
+      );
+      return;
+    }
+    if (kDebugMode) debugPrint('[cast] encoder stalled, retrying as H.264');
+    try {
+      await transcoder.stop();
+      await _clearDirectory(workDir);
+      await transcoder.start(
+        source: source,
+        headers: _headers,
+        videoCodec: 'h264_mediacodec',
+      );
+      _effectiveCodec = 'H.264';
+      _notify();
+      final ready = await _waitForPlaylist(
+        workDir,
+        transcoder,
+        generation: generation,
+      );
+      if (generation != _generation) return;
+      if (!ready) {
+        await _failWith(
+          'Не удалось перекодировать поток. Попробуйте режим «AV1 — как есть» '
+          'или запустите видео на телефоне.',
+        );
+        return;
+      }
+      await client.load(
+        url: server.baseUri.resolve('index.m3u8'),
+        contentType: 'application/vnd.apple.mpegurl',
+        live: true,
+        title: _title,
+      );
+      _startWatchdog(generation);
+    } on Object catch (error) {
+      if (generation != _generation) return;
+      await _failWith(_describe(error));
+    }
+  }
+
+  Future<void> _failWith(String message) async {
+    _error = message;
+    _phase = CastPhase.failed;
+    await _teardown();
+    _notify();
+  }
+
   Future<bool> _waitForPlaylist(
     Directory dir,
     CastTranscoder transcoder, {
@@ -208,7 +325,11 @@ final class CastSessionController extends ChangeNotifier {
         }
       }
       if (transcoder.failure != null) return false;
-      if (transcoder.hasStalled()) return false;
+      // The first segment needs probe + encoder startup, so be generous here;
+      // a running cast is checked much tighter by the watchdog.
+      if (transcoder.hasStalled(timeout: const Duration(seconds: 30))) {
+        return false;
+      }
       await Future<void>.delayed(const Duration(milliseconds: 300));
     }
     return false;
@@ -220,6 +341,9 @@ final class CastSessionController extends ChangeNotifier {
         _client != null || _transcoder != null || _server != null;
     await _teardown();
     _target = null;
+    _source = null;
+    _headers = const {};
+    _title = '';
     _error = null;
     _playerState = CastPlayerState.unknown;
     _effectiveCodec = null;
@@ -228,6 +352,8 @@ final class CastSessionController extends ChangeNotifier {
   }
 
   Future<void> _teardown() async {
+    _watchdog?.cancel();
+    _watchdog = null;
     final subscription = _statusSubscription;
     _statusSubscription = null;
     await subscription?.cancel();

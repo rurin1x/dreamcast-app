@@ -10,8 +10,17 @@ final class LocalMediaServer {
   HttpServer? _server;
   Directory? _root;
   String? _address;
+  int _requestCount = 0;
+  String? _lastPath;
 
   bool get isRunning => _server != null;
+
+  /// How many files the receiver has fetched so far. Zero after a while means
+  /// the TV is not reaching this phone at all.
+  int get requestCount => _requestCount;
+
+  /// The last file requested by the receiver, for diagnostics.
+  String? get lastRequestPath => _lastPath;
 
   Uri get baseUri {
     final server = _server;
@@ -44,6 +53,8 @@ final class LocalMediaServer {
     _server = null;
     _root = null;
     _address = null;
+    _requestCount = 0;
+    _lastPath = null;
     await server?.close(force: true);
   }
 
@@ -55,6 +66,8 @@ final class LocalMediaServer {
 
   Future<void> _handle(HttpRequest request) async {
     final response = request.response;
+    _requestCount++;
+    _lastPath = request.uri.path;
     response.headers.set('Access-Control-Allow-Origin', '*');
     response.headers.set('Access-Control-Allow-Headers', '*');
     response.headers.set('Accept-Ranges', 'bytes');

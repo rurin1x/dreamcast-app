@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:dream_cast/features/releases/data/dream_cast_diagnostics.dart';
@@ -224,19 +225,14 @@ final class HlsBundleService {
       await part.delete();
     }
 
-    final sink = part.openWrite();
     var bytes = 0;
-    var appended = 0;
+    var downloaded = 0;
     var partIndex = 0;
-
-    Future<void> appendFile(File file) async {
-      await sink.addStream(file.openRead());
-      bytes += await file.length();
-    }
+    File? initFile;
 
     try {
       if (media.initUri != null) {
-        final initFile = File(
+        initFile = File(
           p.join(partsDir.path, 'init${p.extension(media.initUri!)}'),
         );
         await _downloadToFile(
@@ -245,10 +241,13 @@ final class HlsBundleService {
           headers,
           cancelToken,
         );
-        await appendFile(initFile);
-        await initFile.delete();
+        bytes += await initFile.length();
       }
 
+      // The whole rendition is downloaded first: a seekable file needs an
+      // index of every fragment, and the fragment sizes are only known once
+      // every one of them is on disk.
+      final fragments = <File>[];
       for (
         var start = 0;
         start < media.segments.length;
@@ -281,31 +280,57 @@ final class HlsBundleService {
         ]);
 
         for (final file in files) {
-          await appendFile(file);
-          await file.delete();
-          appended++;
+          fragments.add(file);
+          bytes += await file.length();
+          downloaded++;
           onProgress?.call(
             HlsBundleProgress(
-              segment: appended,
+              segment: downloaded,
               segmentCount: media.segmentCount,
               bytes: bytes,
             ),
           );
         }
-        await sink.flush();
       }
 
-      await sink.close();
+      final index = initFile == null
+          ? null
+          : await _buildBundleIndex(
+              init: await initFile.readAsBytes(),
+              fragments: fragments,
+              segmentDurations: media.durations,
+            );
+
+      final sink = part.openWrite();
+      try {
+        if (initFile != null) {
+          await sink.addStream(initFile.openRead());
+        }
+        if (index != null) {
+          sink.add(index.sidx);
+        }
+        for (var i = 0; i < fragments.length; i++) {
+          final skip = index?.layouts[i].skip ?? 0;
+          await sink.addStream(fragments[i].openRead(skip));
+        }
+      } finally {
+        try {
+          await sink.close();
+        } catch (_) {
+          // A failed write is reported by the outer catch.
+        }
+      }
+
       if (await target.exists()) {
         await target.delete();
       }
       await part.rename(target.path);
       logDreamCastDiagnostic(
-        'Bundle: ready "${target.path}", bytes=${await target.length()}',
+        'Bundle: ready "${target.path}", bytes=${await target.length()}, '
+        'indexed=${index != null}',
       );
       return target;
     } catch (error) {
-      await sink.close().catchError((_) {});
       if (await part.exists()) {
         try {
           await part.delete();
@@ -318,6 +343,106 @@ final class HlsBundleService {
           await partsDir.delete(recursive: true);
         } catch (_) {}
       }
+    }
+  }
+
+  /// Builds the segment index of a fragmented MP4 bundle.
+  ///
+  /// A HLS rendition has no index at all: the playlist knows the duration of
+  /// every part. Gluing the parts produces a valid MP4, but players such as
+  /// ExoPlayer then treat it as unseekable. A single `sidx` box listing every
+  /// fragment — the same layout ffmpeg writes with `+global_sidx` — makes the
+  /// seek bar work without touching a single frame.
+  ///
+  /// Returns `null` when the rendition is not fragmented MP4 (for example
+  /// MPEG-TS segments): such a bundle is glued exactly as before.
+  Future<_BundleIndex?> _buildBundleIndex({
+    required Uint8List init,
+    required List<File> fragments,
+    required List<double> segmentDurations,
+  }) async {
+    try {
+      final track = _parseVideoTrack(init);
+      if (track == null) return null;
+
+      final layouts = <_FragmentLayout>[];
+      for (final fragment in fragments) {
+        final layout = await _inspectFragment(fragment, track.trackId);
+        if (layout == null) return null;
+        layouts.add(layout);
+      }
+      if (layouts.isEmpty) return null;
+
+      final durations = <int>[];
+      for (var index = 0; index < layouts.length; index++) {
+        final start = layouts[index].startTime;
+        final next = index + 1 < layouts.length
+            ? layouts[index + 1].startTime
+            : null;
+        if (start != null && next != null && next > start) {
+          durations.add(next - start);
+        } else if (index < segmentDurations.length &&
+            segmentDurations[index] > 0) {
+          durations.add((segmentDurations[index] * track.timescale).round());
+        } else {
+          durations.add(durations.isEmpty ? track.timescale : durations.last);
+        }
+      }
+
+      return _BundleIndex(
+        layouts: layouts,
+        sidx: _buildSidx(
+          trackId: track.trackId,
+          timescale: track.timescale,
+          sizes: [for (final layout in layouts) layout.length],
+          durations: durations,
+        ),
+      );
+    } on Object catch (error) {
+      logDreamCastDiagnostic('Bundle: fragmented index skipped, error=$error');
+      return null;
+    }
+  }
+
+  /// Locates the `moof` box of one part and reads the decode time of the video
+  /// track from it. Everything before `moof` (`styp`, a per-part `sidx`) is
+  /// dropped: the bundle gets one global index instead.
+  Future<_FragmentLayout?> _inspectFragment(File file, int videoTrackId) async {
+    final length = await file.length();
+    final raf = await file.open();
+    try {
+      var offset = 0;
+      while (offset + 8 <= length) {
+        await raf.setPosition(offset);
+        final header = await raf.read(16);
+        if (header.length < 8) return null;
+        final view = ByteData.sublistView(header);
+        var size = view.getUint32(0);
+        final type = String.fromCharCodes(header, 4, 8);
+        var headerSize = 8;
+        if (size == 1) {
+          if (header.length < 16) return null;
+          size = (view.getUint32(8) << 32) | view.getUint32(12);
+          headerSize = 16;
+        } else if (size == 0) {
+          size = length - offset;
+        }
+        if (size < headerSize || offset + size > length) return null;
+
+        if (type == 'moof') {
+          await raf.setPosition(offset);
+          final moof = await raf.read(size);
+          return _FragmentLayout(
+            skip: offset,
+            length: length - offset,
+            startTime: _videoDecodeTime(moof, videoTrackId),
+          );
+        }
+        offset += size;
+      }
+      return null;
+    } finally {
+      await raf.close();
     }
   }
 
@@ -470,8 +595,10 @@ final class HlsBundleService {
 
   _HlsMediaPlaylist _parseMediaPlaylist(String content) {
     final segments = <String>[];
+    final durations = <double>[];
     String? initUri;
     var encrypted = false;
+    var pendingDuration = 0.0;
 
     for (final rawLine in content.split('\n')) {
       final line = rawLine.trim();
@@ -483,15 +610,21 @@ final class HlsBundleService {
         } else if (line.startsWith('#EXT-X-KEY:')) {
           final method = _parseAttributes(line)['METHOD'];
           if (method != null && method != 'NONE') encrypted = true;
+        } else if (line.startsWith('#EXTINF:')) {
+          final value = line.substring(8).split(',').first.trim();
+          pendingDuration = double.tryParse(value) ?? 0;
         }
         continue;
       }
       segments.add(line);
+      durations.add(pendingDuration);
+      pendingDuration = 0;
     }
 
     return _HlsMediaPlaylist(
       initUri: initUri,
       segments: segments,
+      durations: durations,
       encrypted: encrypted,
     );
   }
@@ -573,13 +706,222 @@ final class _HlsMediaPlaylist {
   const _HlsMediaPlaylist({
     required this.initUri,
     required this.segments,
+    required this.durations,
     required this.encrypted,
   });
 
   final String? initUri;
   final List<String> segments;
+
+  /// `#EXTINF` of every segment, in seconds. Used as a fallback when the
+  /// fragment itself does not expose its decode time.
+  final List<double> durations;
   final bool encrypted;
 
   bool get isEmpty => segments.isEmpty;
   int get segmentCount => segments.length;
+}
+
+/// One box of an ISO base media file.
+final class _Box {
+  const _Box({
+    required this.type,
+    required this.start,
+    required this.headerSize,
+    required this.size,
+  });
+
+  final String type;
+  final int start;
+  final int headerSize;
+  final int size;
+
+  int get payloadStart => start + headerSize;
+  int get end => start + size;
+}
+
+/// Video track of a fragmented MP4 init segment.
+final class _Fmp4VideoTrack {
+  const _Fmp4VideoTrack({required this.trackId, required this.timescale});
+
+  final int trackId;
+  final int timescale;
+}
+
+/// Byte span of one media part inside the glued file.
+final class _FragmentLayout {
+  const _FragmentLayout({
+    required this.skip,
+    required this.length,
+    this.startTime,
+  });
+
+  /// Bytes before `moof` that are not part of the bundle.
+  final int skip;
+
+  /// Bytes from `moof` to the end of the part.
+  final int length;
+
+  /// `tfdt` of the video track, in the track timescale.
+  final int? startTime;
+}
+
+/// Segment index waiting to be written between `moov` and the fragments.
+final class _BundleIndex {
+  const _BundleIndex({required this.layouts, required this.sidx});
+
+  final List<_FragmentLayout> layouts;
+  final Uint8List sidx;
+}
+
+List<_Box> _readBoxes(Uint8List data, [int start = 0, int? end]) {
+  final limit = end ?? data.length;
+  final boxes = <_Box>[];
+  var offset = start;
+  while (offset + 8 <= limit) {
+    final view = ByteData.sublistView(data, offset, limit);
+    var size = view.getUint32(0);
+    final type = String.fromCharCodes(data, offset + 4, offset + 8);
+    var headerSize = 8;
+    if (size == 1) {
+      if (offset + 16 > limit) break;
+      size = (view.getUint32(8) << 32) | view.getUint32(12);
+      headerSize = 16;
+    } else if (size == 0) {
+      size = limit - offset;
+    }
+    if (size < headerSize || offset + size > limit) break;
+    boxes.add(
+      _Box(type: type, start: offset, headerSize: headerSize, size: size),
+    );
+    offset += size;
+  }
+  return boxes;
+}
+
+_Box? _firstBox(Uint8List data, String type, [int start = 0, int? end]) {
+  for (final box in _readBoxes(data, start, end)) {
+    if (box.type == type) return box;
+  }
+  return null;
+}
+
+/// Reads the video track id and timescale from an init segment.
+///
+/// Returns `null` for anything that is not a fragmented MP4: MPEG-TS or a
+/// plain MP4 cannot be indexed this way.
+_Fmp4VideoTrack? _parseVideoTrack(Uint8List data) {
+  final moov = _firstBox(data, 'moov');
+  if (moov == null) return null;
+
+  final moovBoxes = _readBoxes(data, moov.payloadStart, moov.end);
+  if (!moovBoxes.any((box) => box.type == 'mvex')) return null;
+
+  for (final trak in moovBoxes) {
+    if (trak.type != 'trak') continue;
+    final tkhd = _firstBox(data, 'tkhd', trak.payloadStart, trak.end);
+    final mdia = _firstBox(data, 'mdia', trak.payloadStart, trak.end);
+    if (tkhd == null || mdia == null) continue;
+    final hdlr = _firstBox(data, 'hdlr', mdia.payloadStart, mdia.end);
+    final mdhd = _firstBox(data, 'mdhd', mdia.payloadStart, mdia.end);
+    if (hdlr == null || mdhd == null) continue;
+
+    final hdlrView = ByteData.sublistView(data, hdlr.payloadStart, hdlr.end);
+    if (hdlrView.lengthInBytes < 12) continue;
+    final handler = String.fromCharCodes(
+      data,
+      hdlr.payloadStart + 8,
+      hdlr.payloadStart + 12,
+    );
+    if (handler != 'vide') continue;
+
+    final tkhdView = ByteData.sublistView(data, tkhd.payloadStart, tkhd.end);
+    final int trackId;
+    if (tkhdView.getUint8(0) == 1) {
+      if (tkhdView.lengthInBytes < 24) continue;
+      trackId = tkhdView.getUint32(20);
+    } else {
+      if (tkhdView.lengthInBytes < 16) continue;
+      trackId = tkhdView.getUint32(12);
+    }
+
+    final mdhdView = ByteData.sublistView(data, mdhd.payloadStart, mdhd.end);
+    final int timescale;
+    if (mdhdView.getUint8(0) == 1) {
+      if (mdhdView.lengthInBytes < 24) continue;
+      timescale = mdhdView.getUint32(20);
+    } else {
+      if (mdhdView.lengthInBytes < 16) continue;
+      timescale = mdhdView.getUint32(12);
+    }
+    if (timescale <= 0) continue;
+    return _Fmp4VideoTrack(trackId: trackId, timescale: timescale);
+  }
+  return null;
+}
+
+int? _videoDecodeTime(Uint8List moof, int trackId) {
+  final moofBox = _firstBox(moof, 'moof');
+  if (moofBox == null) return null;
+  for (final traf in _readBoxes(moof, moofBox.payloadStart, moofBox.end)) {
+    if (traf.type != 'traf') continue;
+    int? currentTrackId;
+    int? decodeTime;
+    for (final child in _readBoxes(moof, traf.payloadStart, traf.end)) {
+      final view = ByteData.sublistView(moof, child.payloadStart, child.end);
+      if (child.type == 'tfhd') {
+        if (view.lengthInBytes >= 8) currentTrackId = view.getUint32(4);
+      } else if (child.type == 'tfdt') {
+        if (view.lengthInBytes < 8) continue;
+        if (view.getUint8(0) == 1 && view.lengthInBytes >= 12) {
+          decodeTime = (view.getUint32(4) << 32) | view.getUint32(8);
+        } else {
+          decodeTime = view.getUint32(4);
+        }
+      }
+    }
+    if (currentTrackId == trackId && decodeTime != null) return decodeTime;
+  }
+  return null;
+}
+
+/// Serialises a version 0 `sidx` box with one reference per fragment.
+Uint8List _buildSidx({
+  required int trackId,
+  required int timescale,
+  required List<int> sizes,
+  required List<int> durations,
+}) {
+  final count = sizes.length;
+  final bytes = ByteData(32 + 12 * count);
+  var offset = 0;
+
+  void uint32(int value) {
+    bytes.setUint32(offset, value);
+    offset += 4;
+  }
+
+  uint32(bytes.lengthInBytes);
+  for (final codeUnit in 'sidx'.codeUnits) {
+    bytes.setUint8(offset, codeUnit);
+    offset += 1;
+  }
+  uint32(0); // version + flags
+  uint32(trackId);
+  uint32(timescale);
+  uint32(0); // earliest presentation time
+  uint32(0); // first offset
+  bytes.setUint16(offset, 0);
+  offset += 2;
+  bytes.setUint16(offset, count);
+  offset += 2;
+
+  for (var index = 0; index < count; index++) {
+    // reference_type = 0 (media), 31-bit size.
+    uint32(sizes[index] & 0x7fffffff);
+    uint32(durations[index]);
+    // start_with_SAP = 1, SAP type 1, delta 0.
+    uint32(0x90000000);
+  }
+  return bytes.buffer.asUint8List();
 }

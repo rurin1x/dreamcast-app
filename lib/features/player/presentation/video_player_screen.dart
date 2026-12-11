@@ -400,13 +400,45 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   /// then plays without a single network stall.
   Future<void> _startBundlePlayback(DreamStream stream) async {
     if (_bundleCancelToken != null) return;
+    final controller = _controller;
+    final wasPlaying = controller?.value.isPlaying ?? false;
+    if (wasPlaying) unawaited(controller!.pause());
+
+    final file = await _buildBundleFile(stream);
+    if (file == null) {
+      if (wasPlaying) unawaited(_controller?.play());
+      return;
+    }
+    if (!mounted) return;
+
+    final position = _controller?.value.position;
+    final bundle = DreamStream(
+      id: 'bundle_${stream.episodeId}_${stream.quality}',
+      releaseId: stream.releaseId,
+      episodeId: stream.episodeId,
+      url: Uri.file(file.path),
+      type: DreamStreamType.mp4,
+      quality: stream.quality,
+    );
+    await _saveProgress();
+    await _initialize(
+      stream: bundle,
+      resume: false,
+      preservePosition: position,
+    );
+  }
+
+  /// Builds the single file behind a progress dialog and returns it.
+  ///
+  /// Returns `null` when the viewer cancels or the build fails; the failure is
+  /// reported with a SnackBar here, so both the player and the cast sheet get
+  /// the same behaviour.
+  Future<File?> _buildBundleFile(DreamStream stream) async {
+    if (_bundleCancelToken != null || !mounted) return null;
 
     final cancelToken = CancelToken();
     _bundleCancelToken = cancelToken;
     final progress = ValueNotifier<HlsBundleProgress?>(null);
-    final controller = _controller;
-    final wasPlaying = controller?.value.isPlaying ?? false;
-    if (wasPlaying) unawaited(controller!.pause());
 
     BuildContext? dialogContext;
     final dialogClosed = showDialog<void>(
@@ -437,27 +469,11 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       );
       closeDialog();
       await dialogClosed;
-      if (!mounted) return;
-
-      final position = _controller?.value.position;
-      final bundle = DreamStream(
-        id: 'bundle_${stream.episodeId}_${stream.quality}',
-        releaseId: stream.releaseId,
-        episodeId: stream.episodeId,
-        url: Uri.file(file.path),
-        type: DreamStreamType.mp4,
-        quality: stream.quality,
-      );
-      await _saveProgress();
-      await _initialize(
-        stream: bundle,
-        resume: false,
-        preservePosition: position,
-      );
+      return file;
     } catch (error) {
       closeDialog();
       await dialogClosed;
-      if (!mounted) return;
+      if (!mounted) return null;
       final message = cancelToken.isCancelled
           ? 'Скачивание отменено.'
           : error is HlsBundleException
@@ -468,7 +484,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text(message)));
-      if (wasPlaying) unawaited(_controller?.play());
+      return null;
     } finally {
       if (_bundleCancelToken == cancelToken) _bundleCancelToken = null;
       progress.dispose();
@@ -576,11 +592,17 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   Future<void> _openCastSheet() async {
     final stream = _currentStream;
     if (stream == null) return;
+    final bundleStream = stream.url.isScheme('file')
+        ? null
+        : pickBundleStream(_request.streams);
     await showCastSheet(
       context,
       controller: _castController,
       source: stream.url,
       title: _request.episode.title,
+      prepareLocalFile: bundleStream == null
+          ? null
+          : () => _buildBundleFile(bundleStream),
     );
   }
 
@@ -736,7 +758,9 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
           releaseId: _request.release.id,
           episodeId: episode.id,
           url: Uri.file(downloaded.localFilePath),
-          type: DreamStreamType.hls,
+          type: downloaded.localFilePath.toLowerCase().endsWith('.mp4')
+              ? DreamStreamType.mp4
+              : DreamStreamType.hls,
           quality: downloaded.streamQuality,
         );
         _request = PlaybackRequest(
@@ -996,24 +1020,7 @@ class _QualitySheetState extends State<_QualitySheet> {
 
   /// The stream the single-file option builds: the HLS rendition closest to
   /// 1080p. Everything else in the list is played straight from the network.
-  DreamStream? _bundleCandidate() {
-    DreamStream? best;
-    for (final stream in widget.streams) {
-      if (stream.type != DreamStreamType.hls) continue;
-      if (stream.url.isScheme('file')) continue;
-      if (best == null) {
-        best = stream;
-        continue;
-      }
-      final distance = (stream.quality - 1080).abs();
-      final bestDistance = (best.quality - 1080).abs();
-      if (distance < bestDistance ||
-          (distance == bestDistance && stream.quality > best.quality)) {
-        best = stream;
-      }
-    }
-    return best;
-  }
+  DreamStream? _bundleCandidate() => pickBundleStream(widget.streams);
 
   @override
   void dispose() {

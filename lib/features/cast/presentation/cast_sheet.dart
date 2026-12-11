@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:dream_cast/features/cast/application/cast_session_controller.dart';
 import 'package:dream_cast/features/cast/data/cast_client.dart';
@@ -12,6 +13,7 @@ Future<void> showCastSheet(
   required CastSessionController controller,
   required Uri source,
   required String title,
+  Future<File?> Function()? prepareLocalFile,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -19,8 +21,12 @@ Future<void> showCastSheet(
     useSafeArea: true,
     showDragHandle: true,
     backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-    builder: (context) =>
-        CastSheet(controller: controller, source: source, title: title),
+    builder: (context) => CastSheet(
+      controller: controller,
+      source: source,
+      title: title,
+      prepareLocalFile: prepareLocalFile,
+    ),
   );
 }
 
@@ -29,12 +35,17 @@ class CastSheet extends ConsumerStatefulWidget {
     required this.controller,
     required this.source,
     required this.title,
+    this.prepareLocalFile,
     super.key,
   });
 
   final CastSessionController controller;
   final Uri source;
   final String title;
+
+  /// Builds the single glued file on demand. When it is present, the sheet
+  /// offers to cast the episode as one MP4 instead of the HLS playlist.
+  final Future<File?> Function()? prepareLocalFile;
 
   @override
   ConsumerState<CastSheet> createState() => _CastSheetState();
@@ -47,6 +58,10 @@ class _CastSheetState extends ConsumerState<CastSheet> {
   CastTarget? _selected;
   bool _discovering = true;
   String? _discoveryError;
+  bool _singleFile = true;
+  bool _preparing = false;
+
+  bool get _localSource => widget.source.isScheme('file');
 
   @override
   void initState() {
@@ -94,7 +109,35 @@ class _CastSheetState extends ConsumerState<CastSheet> {
 
   Future<void> _start() async {
     final target = _selected;
-    if (target == null) return;
+    if (target == null || _preparing) return;
+
+    if (_localSource) {
+      await widget.controller.startLocal(
+        target: target,
+        file: File.fromUri(widget.source),
+        title: widget.title,
+      );
+      return;
+    }
+
+    if (_singleFile) {
+      final prepare = widget.prepareLocalFile;
+      if (prepare == null) return;
+      setState(() => _preparing = true);
+      try {
+        final file = await prepare();
+        if (!mounted || file == null) return;
+        await widget.controller.startLocal(
+          target: target,
+          file: file,
+          title: widget.title,
+        );
+      } finally {
+        if (mounted) setState(() => _preparing = false);
+      }
+      return;
+    }
+
     await widget.controller.start(
       target: target,
       source: widget.source,
@@ -111,7 +154,7 @@ class _CastSheetState extends ConsumerState<CastSheet> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final controller = widget.controller;
-    final busy = controller.isBusy;
+    final busy = controller.isBusy || _preparing;
     final casting = controller.isCasting;
 
     return Padding(
@@ -141,23 +184,43 @@ class _CastSheetState extends ConsumerState<CastSheet> {
             ),
             const SizedBox(height: 4),
             Text(
-              'Телефон отправит видео по Wi-Fi. Приложение на телевизоре не нужно.',
+              _localSource
+                  ? 'Скачанная серия уже на телефоне — передадим её телевизору по Wi-Fi.'
+                  : 'Телефон отправит видео по Wi-Fi. Приложение на телевизоре не нужно.',
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: colors.onSurfaceVariant,
               ),
             ),
             const SizedBox(height: 18),
-            if (casting || busy)
+            if (casting || controller.isBusy)
               _SessionStatus(controller: controller)
             else ...[
               _buildDevices(theme),
               const SizedBox(height: 20),
               _NativeModeNote(colors: colors),
+              if (!_localSource && widget.prepareLocalFile != null) ...[
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: _singleFile,
+                  onChanged: (value) => setState(() => _singleFile = value),
+                  title: const Text('Одним файлом'),
+                  subtitle: const Text(
+                    'Сначала серия склеится в один MP4 на телефоне, затем '
+                    'телевизор получит готовый файл — перемотка без буферизации.',
+                  ),
+                ),
+              ],
               const SizedBox(height: 20),
               FilledButton.icon(
                 onPressed: _selected == null || busy ? null : _start,
-                icon: const Icon(Icons.play_arrow),
-                label: const Text('Транслировать'),
+                icon: _preparing
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.play_arrow),
+                label: Text(_preparing ? 'Готовим файл…' : 'Транслировать'),
               ),
             ],
             if (controller.error != null) ...[

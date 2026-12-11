@@ -78,7 +78,6 @@ final class HlsBundleService {
       );
     }
 
-    final headers = stream.headers;
     final cacheDir = await _cacheDirectory();
     final cacheKey = _cacheKey(stream);
     // A finished bundle is reused without a single network request, so the same
@@ -91,6 +90,80 @@ final class HlsBundleService {
       return cached;
     }
 
+    final prepared = await _prepare(stream, cancelToken);
+    final target = File(
+      p.join(cacheDir.path, '$cacheKey${prepared.extension}'),
+    );
+    if (await target.exists() && await target.length() > 0) {
+      logDreamCastDiagnostic(
+        'Bundle: reusing "${target.path}", bytes=${await target.length()}',
+      );
+      return target;
+    }
+
+    logDreamCastDiagnostic(
+      'Bundle: variant="${prepared.baseUri}", '
+      'segments=${prepared.media.segmentCount}, '
+      'init=${prepared.media.initUri != null}, '
+      'container=${prepared.extension}, '
+      'audioGroup=${prepared.audioGroup}',
+    );
+
+    return _downloadAndMerge(
+      target: target,
+      media: prepared.media,
+      baseUri: prepared.baseUri,
+      headers: stream.headers,
+      cancelToken: cancelToken,
+      onProgress: onProgress,
+    );
+  }
+
+  /// Builds the same file straight into the offline library.
+  ///
+  /// Unlike [build] the result is never cached under the bundle folder: an
+  /// offline episode must survive the player closing. The file name is derived
+  /// from [basePath] plus the real container extension.
+  Future<File> downloadTo({
+    required DreamStream stream,
+    required String basePath,
+    required CancelToken cancelToken,
+    void Function(HlsBundleProgress progress)? onProgress,
+  }) async {
+    if (stream.type != DreamStreamType.hls || stream.url.isScheme('file')) {
+      throw const HlsBundleException(
+        'Одним файлом можно скачать только HLS-поток.',
+      );
+    }
+
+    final prepared = await _prepare(stream, cancelToken);
+    final target = File('$basePath${prepared.extension}');
+    if (await target.exists()) await target.delete();
+    await target.parent.create(recursive: true);
+
+    logDreamCastDiagnostic(
+      'Bundle: downloading to "${target.path}", '
+      'segments=${prepared.media.segmentCount}, '
+      'init=${prepared.media.initUri != null}, '
+      'container=${prepared.extension}',
+    );
+
+    return _downloadAndMerge(
+      target: target,
+      media: prepared.media,
+      baseUri: prepared.baseUri,
+      headers: stream.headers,
+      cancelToken: cancelToken,
+      onProgress: onProgress,
+    );
+  }
+
+  /// Resolves the rendition and reads its media playlist.
+  Future<_PreparedBundle> _prepare(
+    DreamStream stream,
+    CancelToken cancelToken,
+  ) async {
+    final headers = stream.headers;
     final masterUrl = stream.url.toString();
     final master = await _fetchText(masterUrl, headers, cancelToken);
     final variant = _resolveVariant(masterUrl, master, stream.quality);
@@ -111,28 +184,11 @@ final class HlsBundleService {
       );
     }
 
-    final container = media.initUri != null ? '.mp4' : _extensionOf(media);
-    final target = File(p.join(cacheDir.path, '$cacheKey$container'));
-    if (await target.exists() && await target.length() > 0) {
-      logDreamCastDiagnostic(
-        'Bundle: reusing "${target.path}", bytes=${await target.length()}',
-      );
-      return target;
-    }
-
-    logDreamCastDiagnostic(
-      'Bundle: variant="${variant.url}", segments=${media.segmentCount}, '
-      'init=${media.initUri != null}, container=$container, '
-      'audioGroup=${variant.audioGroup}',
-    );
-
-    return _downloadAndMerge(
-      target: target,
+    return _PreparedBundle(
       media: media,
       baseUri: variantUri,
-      headers: headers,
-      cancelToken: cancelToken,
-      onProgress: onProgress,
+      audioGroup: variant.audioGroup,
+      extension: media.initUri != null ? '.mp4' : _extensionOf(media),
     );
   }
 
@@ -461,6 +517,44 @@ final class HlsBundleService {
     );
     return 'r${stream.releaseId}_e${episode}_${stream.quality}';
   }
+}
+
+/// The rendition the single-file bundle is built from: the HLS stream closest
+/// to 1080p.
+///
+/// Both the player's quality sheet and the cast sheet use it, so they always
+/// offer the same file.
+DreamStream? pickBundleStream(Iterable<DreamStream> streams) {
+  DreamStream? best;
+  for (final stream in streams) {
+    if (stream.type != DreamStreamType.hls) continue;
+    if (stream.url.isScheme('file')) continue;
+    if (best == null) {
+      best = stream;
+      continue;
+    }
+    final distance = (stream.quality - 1080).abs();
+    final bestDistance = (best.quality - 1080).abs();
+    if (distance < bestDistance ||
+        (distance == bestDistance && stream.quality > best.quality)) {
+      best = stream;
+    }
+  }
+  return best;
+}
+
+final class _PreparedBundle {
+  const _PreparedBundle({
+    required this.media,
+    required this.baseUri,
+    required this.extension,
+    required this.audioGroup,
+  });
+
+  final _HlsMediaPlaylist media;
+  final Uri baseUri;
+  final String extension;
+  final String? audioGroup;
 }
 
 final class _HlsVariant {

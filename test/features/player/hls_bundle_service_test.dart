@@ -155,6 +155,28 @@ void main() {
     expect(server.requests, isEmpty);
   });
 
+  test('downloadTo writes the glued file outside the cache', () async {
+    final destination = await Directory.systemTemp.createTemp(
+      'hls_bundle_destination_',
+    );
+    try {
+      final progress = <HlsBundleProgress>[];
+      final file = await service.downloadTo(
+        stream: stream(path: '/master.m3u8'),
+        basePath: '${destination.path}/episode',
+        cancelToken: CancelToken(),
+        onProgress: progress.add,
+      );
+
+      expect(file.path, endsWith('episode.mp4'));
+      expect(await file.readAsString(), 'INIT-S0-S1-S2-');
+      expect(progress.last.fraction, 1.0);
+      expect(Directory('${cache.path}/hls_bundles').existsSync(), isFalse);
+    } finally {
+      await destination.delete(recursive: true);
+    }
+  });
+
   test('rejects a stream with separate audio', () async {
     final master = await _MasterWithAudio.start();
 

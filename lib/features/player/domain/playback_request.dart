@@ -7,6 +7,7 @@ final class PlaybackRequest {
     required this.streams,
     required this.initialStream,
     this.episodeQueue = const [],
+    this.playAsBundle = false,
   });
 
   final DreamRelease release;
@@ -14,6 +15,10 @@ final class PlaybackRequest {
   final List<DreamStream> streams;
   final DreamStream initialStream;
   final List<DreamEpisode> episodeQueue;
+
+  /// `true` when the viewer picked "одним файлом": [initialStream] is the HLS
+  /// rendition to glue, and the player builds the file before starting.
+  final bool playAsBundle;
 }
 
 final class ContinueWatchingItem {

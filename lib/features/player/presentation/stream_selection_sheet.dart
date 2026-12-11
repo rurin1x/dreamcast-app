@@ -1,6 +1,7 @@
 import 'package:dream_cast/core/ui/tv_focus_ring.dart';
 import 'package:dream_cast/core/ui/tv_focus_scroll.dart';
 import 'package:dream_cast/core/ui/tv_support.dart';
+import 'package:dream_cast/features/player/data/hls_bundle_service.dart';
 import 'package:dream_cast/features/player/data/player_providers.dart';
 import 'package:dream_cast/features/player/data/stream_preference_providers.dart';
 import 'package:dream_cast/features/player/domain/playback_request.dart';
@@ -34,47 +35,56 @@ class StreamSelectionSheet extends ConsumerStatefulWidget {
 
 class _StreamSelectionSheetState extends ConsumerState<StreamSelectionSheet> {
   bool _rememberChoice = false;
-  final _streamNodes = <String, FocusNode>{};
+  final _rowNodes = <int, FocusNode>{};
 
   @override
   void dispose() {
-    for (final node in _streamNodes.values) {
+    for (final node in _rowNodes.values) {
       node.dispose();
     }
     super.dispose();
   }
 
-  String _keyOf(DreamStream stream, int index) => '$index|${stream.url}';
+  /// The stream the single-file row builds: the HLS rendition closest to 1080p.
+  /// It is offered right here, so the viewer does not have to start a stream
+  /// first and look for the option in the player.
+  DreamStream? _bundleCandidate() => pickBundleStream(widget.streams);
 
-  FocusNode _nodeOf(DreamStream stream, int index) => _streamNodes.putIfAbsent(
-    _keyOf(stream, index),
-    () => FocusNode(debugLabel: 'stream-${stream.type.name}-${stream.quality}'),
+  /// Focus index of the first network stream: the single-file row takes 0.
+  int get _bundleOffset => _bundleCandidate() != null ? 1 : 0;
+
+  FocusNode _nodeOf(int index) => _rowNodes.putIfAbsent(
+    index,
+    () => FocusNode(debugLabel: 'stream-row-$index'),
   );
 
   /// Entering a scrollable with the D-pad is a dead end: the scrollable owns a
   /// focus node whose rectangle covers every row, so the directional search
   /// stops there. On a TV the rows are therefore chained manually.
-  KeyEventResult _handleVerticalKey(List<DreamStream> streams, KeyEvent event) {
+  KeyEventResult _handleVerticalKey(KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;
     final down = key == LogicalKeyboardKey.arrowDown;
     final up = key == LogicalKeyboardKey.arrowUp;
-    if ((!down && !up) || streams.isEmpty) return KeyEventResult.ignored;
+    if (!down && !up) return KeyEventResult.ignored;
+
+    final rowCount = widget.streams.length + _bundleOffset;
+    if (rowCount == 0) return KeyEventResult.ignored;
 
     final primary = FocusManager.instance.primaryFocus;
     int? current;
-    for (var index = 0; index < streams.length; index++) {
-      if (_streamNodes[_keyOf(streams[index], index)] == primary) {
-        current = index;
+    for (final entry in _rowNodes.entries) {
+      if (entry.value == primary) {
+        current = entry.key;
         break;
       }
     }
 
     if (current == null) {
       if (!down) return KeyEventResult.ignored;
-      final node = _nodeOf(streams.first, 0);
+      final node = _nodeOf(0);
       node.requestFocus();
       revealFocusedRow(node);
       return KeyEventResult.handled;
@@ -82,8 +92,8 @@ class _StreamSelectionSheetState extends ConsumerState<StreamSelectionSheet> {
 
     final next = current + (down ? 1 : -1);
     if (next < 0) return KeyEventResult.ignored;
-    if (next >= streams.length) return KeyEventResult.handled;
-    final node = _nodeOf(streams[next], next);
+    if (next >= rowCount) return KeyEventResult.handled;
+    final node = _nodeOf(next);
     node.requestFocus();
     revealFocusedRow(node, movingForward: down);
     return KeyEventResult.handled;
@@ -93,6 +103,7 @@ class _StreamSelectionSheetState extends ConsumerState<StreamSelectionSheet> {
   Widget build(BuildContext context) {
     final preference = ref.watch(preferredStreamTechnologyProvider);
     final streams = sortStreamsByPreference(widget.streams, preference);
+    final bundle = _bundleCandidate();
     final theme = Theme.of(context);
     final isTv = isTenFootUi(context);
 
@@ -129,18 +140,36 @@ class _StreamSelectionSheetState extends ConsumerState<StreamSelectionSheet> {
         ),
       ),
       const SizedBox(height: 8),
+      if (bundle != null)
+        TvFocusOutline(
+          borderRadius: BorderRadius.circular(18),
+          child: ListTile(
+            focusNode: isTv ? _nodeOf(0) : null,
+            // On a TV the remote lands on the single-file option: it is the
+            // top row, so it is on screen without scrolling.
+            autofocus: isTv,
+            onFocusChange: isTv
+                ? (focused) {
+                    if (focused) revealFocusedRow(_nodeOf(0));
+                  }
+                : null,
+            leading: const Icon(Icons.download_for_offline_outlined),
+            title: Text('${bundle.quality}p • одним файлом'),
+            subtitle: const Text(
+              'Склеить серию в один MP4 и смотреть без буферизации',
+            ),
+            onTap: () => _openBundle(bundle),
+          ),
+        ),
       for (var index = 0; index < streams.length; index++)
         TvFocusOutline(
           borderRadius: BorderRadius.circular(18),
           child: ListTile(
-            focusNode: isTv ? _nodeOf(streams[index], index) : null,
-            // On a TV the remote should land on the first stream right away,
-            // so `OK` starts playback instead of toggling the checkbox.
-            autofocus: isTv && index == 0,
+            focusNode: isTv ? _nodeOf(index + _bundleOffset) : null,
             onFocusChange: isTv
                 ? (focused) {
                     if (focused) {
-                      revealFocusedRow(_nodeOf(streams[index], index));
+                      revealFocusedRow(_nodeOf(index + _bundleOffset));
                     }
                   }
                 : null,
@@ -181,10 +210,38 @@ class _StreamSelectionSheetState extends ConsumerState<StreamSelectionSheet> {
       child: isTv
           ? Focus(
               canRequestFocus: false,
-              onKeyEvent: (node, event) => _handleVerticalKey(streams, event),
+              onKeyEvent: (node, event) => _handleVerticalKey(event),
               child: content,
             )
           : content,
+    );
+  }
+
+  /// Plays the episode as one glued file: the player downloads the rendition,
+  /// shows the progress and starts the local MP4 when it is ready.
+  Future<void> _openBundle(DreamStream stream) async {
+    if (_rememberChoice) {
+      await ref
+          .read(preferredStreamTechnologyProvider.notifier)
+          .setTechnology(technologyFromStreamType(stream.type));
+    }
+    if (!mounted) return;
+    Navigator.pop(context);
+    await context.push(
+      '/watch',
+      extra: PlaybackRequest(
+        release: widget.release,
+        episode: widget.episode,
+        streams: widget.streams,
+        initialStream: stream,
+        episodeQueue: widget.episodeQueue,
+        playAsBundle: true,
+      ),
+    );
+    invalidatePlaybackProgressForEpisodes(
+      ref,
+      release: widget.release,
+      episodes: {widget.episode, ...widget.episodeQueue},
     );
   }
 

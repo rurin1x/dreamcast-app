@@ -93,7 +93,15 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     _castController.addListener(_onCastChanged);
     PlayerPipService.setModeChangedHandler(_handlePipModeChanged);
     unawaited(_enterPlayerMode());
-    unawaited(_initialize(stream: _request.initialStream, resume: true));
+    if (_request.playAsBundle) {
+      // The sheet runs a progress dialog, so it has to wait for the first frame.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(_startBundlePlayback(_request.initialStream));
+      });
+    } else {
+      unawaited(_initialize(stream: _request.initialStream, resume: true));
+    }
   }
 
   @override
@@ -407,7 +415,14 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
 
     final file = await _buildBundleFile(stream);
     if (file == null) {
-      if (wasPlaying) unawaited(_controller?.play());
+      if (!mounted) return;
+      if (wasPlaying) {
+        unawaited(_controller?.play());
+      } else if (_controller == null) {
+        // Nothing is playing yet: the viewer came here for this very episode,
+        // so fall back to the network stream instead of a blank screen.
+        await _initialize(stream: stream, resume: true);
+      }
       return;
     }
     if (!mounted) return;
@@ -1063,11 +1078,15 @@ class _QualitySheetState extends State<_QualitySheet> {
   int _rowCount() =>
       widget.streams.length + (_bundleCandidate() != null ? 1 : 0);
 
+  /// The single-file row comes first, so on a TV it is on screen without
+  /// scrolling; the rest of the rows are shifted by one.
+  int get _bundleOffset => _bundleCandidate() != null ? 1 : 0;
+
   int _autofocusIndex() {
     final current = widget.currentStream;
     if (current == null) return 0;
     final index = widget.streams.indexOf(current);
-    return index < 0 ? 0 : index;
+    return index < 0 ? 0 : index + _bundleOffset;
   }
 
   @override
@@ -1085,18 +1104,41 @@ class _QualitySheetState extends State<_QualitySheet> {
           ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
         ),
       ),
+      if (bundle != null)
+        TvFocusOutline(
+          borderRadius: BorderRadius.circular(18),
+          child: ListTile(
+            focusNode: isTv ? _nodeOf(0) : null,
+            // The `OK` on the remote should hit the single-file option right
+            // away when it is the one playing.
+            autofocus: isTv && autofocusIndex == 0,
+            onFocusChange: isTv
+                ? (focused) {
+                    if (focused) revealFocusedRow(_nodeOf(0));
+                  }
+                : null,
+            onTap: () => widget.onBundleSelected(bundle),
+            leading: const Icon(Icons.download_for_offline_outlined),
+            title: Text('${bundle.quality}p • одним файлом'),
+            subtitle: const Text(
+              'Скачать серию целиком и смотреть без буферизации',
+            ),
+          ),
+        ),
       for (var index = 0; index < widget.streams.length; index++)
         TvFocusOutline(
           borderRadius: BorderRadius.circular(18),
           child: ListTile(
-            focusNode: isTv ? _nodeOf(index) : null,
+            focusNode: isTv ? _nodeOf(index + _bundleOffset) : null,
             selected: widget.streams[index] == widget.currentStream,
             // The remote lands on the active stream, so `OK` is predictable
             // right after the sheet opens.
-            autofocus: isTv && index == autofocusIndex,
+            autofocus: isTv && index + _bundleOffset == autofocusIndex,
             onFocusChange: isTv
                 ? (focused) {
-                    if (focused) revealFocusedRow(_nodeOf(index));
+                    if (focused) {
+                      revealFocusedRow(_nodeOf(index + _bundleOffset));
+                    }
                   }
                 : null,
             onTap: () => widget.onStreamSelected(widget.streams[index]),
@@ -1112,28 +1154,6 @@ class _QualitySheetState extends State<_QualitySheet> {
             subtitle: Text(widget.streams[index].url.host),
           ),
         ),
-      if (bundle != null) ...[
-        const Divider(height: 24),
-        TvFocusOutline(
-          borderRadius: BorderRadius.circular(18),
-          child: ListTile(
-            focusNode: isTv ? _nodeOf(widget.streams.length) : null,
-            onFocusChange: isTv
-                ? (focused) {
-                    if (focused) {
-                      revealFocusedRow(_nodeOf(widget.streams.length));
-                    }
-                  }
-                : null,
-            onTap: () => widget.onBundleSelected(bundle),
-            leading: const Icon(Icons.download_for_offline_outlined),
-            title: Text('${bundle.quality}p • одним файлом'),
-            subtitle: const Text(
-              'Скачать серию целиком и смотреть без буферизации',
-            ),
-          ),
-        ),
-      ],
     ];
 
     final content = isTv

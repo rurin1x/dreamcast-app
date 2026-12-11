@@ -1,4 +1,5 @@
 import 'package:dream_cast/core/ui/tv_focus_ring.dart';
+import 'package:dream_cast/core/ui/tv_focus_scroll.dart';
 import 'package:dream_cast/core/ui/tv_support.dart';
 import 'package:dream_cast/features/player/data/player_providers.dart';
 import 'package:dream_cast/features/player/data/stream_preference_providers.dart';
@@ -73,14 +74,18 @@ class _StreamSelectionSheetState extends ConsumerState<StreamSelectionSheet> {
 
     if (current == null) {
       if (!down) return KeyEventResult.ignored;
-      _nodeOf(streams.first, 0).requestFocus();
+      final node = _nodeOf(streams.first, 0);
+      node.requestFocus();
+      revealFocusedRow(node);
       return KeyEventResult.handled;
     }
 
     final next = current + (down ? 1 : -1);
     if (next < 0) return KeyEventResult.ignored;
     if (next >= streams.length) return KeyEventResult.handled;
-    _nodeOf(streams[next], next).requestFocus();
+    final node = _nodeOf(streams[next], next);
+    node.requestFocus();
+    revealFocusedRow(node, movingForward: down);
     return KeyEventResult.handled;
   }
 
@@ -132,6 +137,13 @@ class _StreamSelectionSheetState extends ConsumerState<StreamSelectionSheet> {
             // On a TV the remote should land on the first stream right away,
             // so `OK` starts playback instead of toggling the checkbox.
             autofocus: isTv && index == 0,
+            onFocusChange: isTv
+                ? (focused) {
+                    if (focused) {
+                      revealFocusedRow(_nodeOf(streams[index], index));
+                    }
+                  }
+                : null,
             leading: Icon(
               technologyFromStreamType(streams[index].type) == preference
                   ? Icons.verified_outlined

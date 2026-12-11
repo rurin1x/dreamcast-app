@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:dream_cast/core/database/database_providers.dart';
 import 'package:dream_cast/core/errors/app_exception.dart';
 import 'package:dream_cast/core/ui/tv_focus_ring.dart';
+import 'package:dream_cast/core/ui/tv_focus_scroll.dart';
 import 'package:dream_cast/core/ui/tv_support.dart';
 import 'package:dream_cast/features/cast/application/cast_session_controller.dart';
 import 'package:dream_cast/features/cast/presentation/cast_sheet.dart';
@@ -1053,7 +1054,9 @@ class _QualitySheetState extends State<_QualitySheet> {
     if (next < 0 || next > _rowCount() - 1) {
       return KeyEventResult.handled;
     }
-    _nodeOf(next).requestFocus();
+    final node = _nodeOf(next);
+    node.requestFocus();
+    revealFocusedRow(node, movingForward: down);
     return KeyEventResult.handled;
   }
 
@@ -1091,6 +1094,11 @@ class _QualitySheetState extends State<_QualitySheet> {
             // The remote lands on the active stream, so `OK` is predictable
             // right after the sheet opens.
             autofocus: isTv && index == autofocusIndex,
+            onFocusChange: isTv
+                ? (focused) {
+                    if (focused) revealFocusedRow(_nodeOf(index));
+                  }
+                : null,
             onTap: () => widget.onStreamSelected(widget.streams[index]),
             leading: Icon(
               widget.streams[index] == widget.currentStream
@@ -1110,6 +1118,13 @@ class _QualitySheetState extends State<_QualitySheet> {
           borderRadius: BorderRadius.circular(18),
           child: ListTile(
             focusNode: isTv ? _nodeOf(widget.streams.length) : null,
+            onFocusChange: isTv
+                ? (focused) {
+                    if (focused) {
+                      revealFocusedRow(_nodeOf(widget.streams.length));
+                    }
+                  }
+                : null,
             onTap: () => widget.onBundleSelected(bundle),
             leading: const Icon(Icons.download_for_offline_outlined),
             title: Text('${bundle.quality}p • одним файлом'),

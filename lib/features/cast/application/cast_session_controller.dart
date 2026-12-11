@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dream_cast/features/cast/data/cast_client.dart';
+import 'package:dream_cast/features/cast/data/cast_keep_alive_service.dart';
 import 'package:dream_cast/features/cast/data/local_media_server.dart';
 import 'package:dream_cast/features/cast/domain/cast_target.dart';
 import 'package:flutter/foundation.dart';
@@ -77,6 +78,9 @@ final class CastSessionController extends ChangeNotifier {
       if (generation != _generation) return;
       _phase = CastPhase.casting;
       _notify();
+      // Locking the phone must not stop the stream: the local HTTP server is
+      // part of this process, so it has to stay alive in the background.
+      unawaited(CastKeepAliveService.start(title: title));
       _startWatchdog(generation);
     } on Object catch (error) {
       if (generation != _generation) return;
@@ -171,6 +175,8 @@ final class CastSessionController extends ChangeNotifier {
   Future<void> _teardown() async {
     _watchdog?.cancel();
     _watchdog = null;
+
+    await CastKeepAliveService.stop();
 
     final server = _localServer;
     _localServer = null;

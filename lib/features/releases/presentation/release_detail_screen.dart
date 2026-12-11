@@ -4,7 +4,6 @@ import 'package:dream_cast/core/ui/tv_focus_ring.dart';
 import 'package:dream_cast/core/ui/tv_segmented_button.dart';
 import 'package:dream_cast/core/ui/tv_support.dart';
 import 'package:dream_cast/features/downloads/data/download_providers.dart';
-import 'package:dream_cast/features/downloads/data/download_service.dart';
 import 'package:dream_cast/features/library/data/release_bookmark_providers.dart';
 import 'package:dream_cast/features/notifications/data/episode_notification_providers.dart';
 import 'package:dream_cast/features/player/data/player_providers.dart';
@@ -827,7 +826,12 @@ class _EpisodeListSheetState extends ConsumerState<_EpisodeListSheet> {
                       tooltip: 'Скачать все',
                       onPressed: data.value.isEmpty
                           ? null
-                          : () => _downloadAllEpisodes(context, data.value),
+                          : () => startEpisodesDownload(
+                              context: context,
+                              ref: ref,
+                              release: widget.detail.release,
+                              episodes: data.value,
+                            ),
                       icon: const Icon(Icons.download_for_offline_outlined),
                     ),
                     orElse: () => const SizedBox.shrink(),
@@ -908,38 +912,6 @@ class _EpisodeListSheetState extends ConsumerState<_EpisodeListSheet> {
         ),
       ),
     );
-  }
-
-  Future<void> _downloadAllEpisodes(
-    BuildContext context,
-    List<DreamEpisode> episodes,
-  ) async {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Добавляем ${episodes.length} серий в загрузки...'),
-      ),
-    );
-
-    final requests = <DreamEpisodeDownloadRequest>[];
-    for (final episode in episodes) {
-      try {
-        final streamsData = await ref.read(
-          episodeStreamsProvider(episode).future,
-        );
-        final stream = pickDownloadStream(streamsData.value);
-        if (stream == null) continue;
-        requests.add(
-          DreamEpisodeDownloadRequest(episode: episode, stream: stream),
-        );
-      } catch (_) {
-        // Ошибка одной серии не должна останавливать всю очередь.
-      }
-    }
-
-    if (requests.isEmpty) return;
-    await ref
-        .read(downloadServiceProvider)
-        .startBatchDownload(release: widget.detail.release, requests: requests);
   }
 }
 

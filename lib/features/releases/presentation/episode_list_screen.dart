@@ -69,7 +69,12 @@ class _EpisodeListScreenState extends ConsumerState<EpisodeListScreen> {
                 onSortChanged: (value) => setState(() => _ascending = value),
                 onDownloadAll: queue.isEmpty
                     ? null
-                    : () => _downloadAllEpisodes(context, queue),
+                    : () => startEpisodesDownload(
+                        context: context,
+                        ref: ref,
+                        release: widget.detail.release,
+                        episodes: queue,
+                      ),
               ),
               Expanded(
                 child: visible.isEmpty && offlineOnly
@@ -93,38 +98,6 @@ class _EpisodeListScreenState extends ConsumerState<EpisodeListScreen> {
         },
       ),
     );
-  }
-
-  Future<void> _downloadAllEpisodes(
-    BuildContext context,
-    List<DreamEpisode> episodes,
-  ) async {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Добавляем ${episodes.length} серий в загрузки...'),
-      ),
-    );
-
-    final requests = <DreamEpisodeDownloadRequest>[];
-    for (final episode in episodes) {
-      try {
-        final streamsData = await ref.read(
-          episodeStreamsProvider(episode).future,
-        );
-        final stream = pickDownloadStream(streamsData.value);
-        if (stream == null) continue;
-        requests.add(
-          DreamEpisodeDownloadRequest(episode: episode, stream: stream),
-        );
-      } catch (_) {
-        // Ошибка одной серии не должна останавливать очередь целиком.
-      }
-    }
-
-    if (requests.isEmpty) return;
-    await ref
-        .read(downloadServiceProvider)
-        .startBatchDownload(release: widget.detail.release, requests: requests);
   }
 }
 
@@ -474,7 +447,9 @@ Future<void> playEpisode({
       releaseId: release.id,
       episodeId: episode.id,
       url: Uri.file(downloaded.localFilePath),
-      type: DreamStreamType.hls,
+      type: downloaded.localFilePath.toLowerCase().endsWith('.mp4')
+          ? DreamStreamType.mp4
+          : DreamStreamType.hls,
       quality: downloaded.streamQuality,
     );
 
@@ -565,7 +540,11 @@ Future<void> startEpisodeDownload({
   try {
     final streamsData = await ref.read(episodeStreamsProvider(episode).future);
     final hlsStreams = streamsData.value
-        .where((stream) => stream.type == DreamStreamType.hls)
+        .where(
+          (stream) =>
+              stream.type == DreamStreamType.hls &&
+              !stream.url.isScheme('file'),
+        )
         .toList();
 
     if (hlsStreams.isEmpty) {
@@ -579,22 +558,25 @@ Future<void> startEpisodeDownload({
 
     if (!context.mounted) return;
     final qualities = hlsStreams.map((stream) => stream.quality).toSet();
-    final selectedQuality = qualities.length <= 1
-        ? qualities.first
-        : await showDownloadQualitySheet(
-            context: context,
-            title: 'Скачать серию',
-            message: episode.title,
-            qualities: qualities.toList(),
-          );
-    if (selectedQuality == null) return;
+    final selection = await showDownloadQualitySheet(
+      context: context,
+      title: 'Скачать серию',
+      message: episode.title,
+      qualities: qualities.toList(),
+    );
+    if (selection == null) return;
 
-    final stream = pickDownloadStream(hlsStreams, selectedQuality);
+    final stream = pickDownloadStream(hlsStreams, selection.quality);
     if (stream == null) return;
 
     await ref
         .read(downloadServiceProvider)
-        .startDownload(release: release, episode: episode, stream: stream);
+        .startDownload(
+          release: release,
+          episode: episode,
+          stream: stream,
+          bundle: selection.bundle,
+        );
     scaffoldMessenger.showSnackBar(
       SnackBar(content: Text('Серия «${episode.title}» добавлена в загрузки.')),
     );
@@ -603,6 +585,78 @@ Future<void> startEpisodeDownload({
       SnackBar(content: Text('Не удалось подготовить загрузку: $error')),
     );
   }
+}
+
+/// Adds every [episodes] entry to the offline queue in one go.
+///
+/// The quality and the format are chosen once for the whole batch, so "download
+/// all" produces the same kind of files as a single download.
+Future<void> startEpisodesDownload({
+  required BuildContext context,
+  required WidgetRef ref,
+  required DreamRelease release,
+  required List<DreamEpisode> episodes,
+}) async {
+  if (episodes.isEmpty) return;
+
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(content: Text('Готовим список ${episodes.length} серий…')),
+  );
+
+  final hlsByEpisode = <DreamEpisode, List<DreamStream>>{};
+  final qualities = <int>{};
+  for (final episode in episodes) {
+    try {
+      final streamsData = await ref.read(
+        episodeStreamsProvider(episode).future,
+      );
+      final hlsStreams = streamsData.value
+          .where(
+            (stream) =>
+                stream.type == DreamStreamType.hls &&
+                !stream.url.isScheme('file'),
+          )
+          .toList();
+      if (hlsStreams.isEmpty) continue;
+      hlsByEpisode[episode] = hlsStreams;
+      qualities.addAll(hlsStreams.map((stream) => stream.quality));
+    } catch (_) {
+      // Ошибка одной серии не должна останавливать очередь целиком.
+    }
+  }
+
+  if (hlsByEpisode.isEmpty || !context.mounted) return;
+
+  final selection = await showDownloadQualitySheet(
+    context: context,
+    title: 'Скачать все серии',
+    message: '${hlsByEpisode.length} серий',
+    qualities: qualities.toList(),
+  );
+  if (selection == null) return;
+
+  final requests = <DreamEpisodeDownloadRequest>[];
+  for (final entry in hlsByEpisode.entries) {
+    final stream = pickDownloadStream(entry.value, selection.quality);
+    if (stream == null) continue;
+    requests.add(
+      DreamEpisodeDownloadRequest(
+        episode: entry.key,
+        stream: stream,
+        bundle: selection.bundle,
+      ),
+    );
+  }
+  if (requests.isEmpty) return;
+
+  await ref
+      .read(downloadServiceProvider)
+      .startBatchDownload(release: release, requests: requests);
+
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(content: Text('Добавляем ${requests.length} серий в загрузки...')),
+  );
 }
 
 Future<void> confirmDeleteDownload({
@@ -638,7 +692,16 @@ Future<void> confirmDeleteDownload({
   }
 }
 
-Future<int?> showDownloadQualitySheet({
+final class DownloadSelection {
+  const DownloadSelection({required this.quality, required this.bundle});
+
+  final int quality;
+
+  /// `true` keeps the episode as one glued MP4 instead of an HLS folder.
+  final bool bundle;
+}
+
+Future<DownloadSelection?> showDownloadQualitySheet({
   required BuildContext context,
   required String title,
   required String message,
@@ -646,42 +709,65 @@ Future<int?> showDownloadQualitySheet({
 }) {
   final theme = Theme.of(context);
   final sortedQualities = [...qualities]..sort((a, b) => b.compareTo(a));
+  var bundle = true;
 
-  return showModalBottomSheet<int?>(
+  return showModalBottomSheet<DownloadSelection>(
     context: context,
     showDragHandle: true,
     backgroundColor: theme.colorScheme.surfaceContainerHigh,
-    builder: (sheetContext) => SafeArea(
-      child: ListView(
-        shrinkWrap: true,
-        padding: const EdgeInsets.only(bottom: 16),
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-            child: Text(
-              title,
-              style: Theme.of(
-                sheetContext,
-              ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-            child: Text(
-              message,
-              style: Theme.of(sheetContext).textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+    builder: (sheetContext) => StatefulBuilder(
+      builder: (sheetContext, setSheetState) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.only(bottom: 16),
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Text(
+                title,
+                style: Theme.of(
+                  sheetContext,
+                ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
               ),
             ),
-          ),
-          for (final quality in sortedQualities)
-            ListTile(
-              leading: const Icon(Icons.download_outlined),
-              title: Text('${quality}p'),
-              subtitle: Text(_qualityDescription(quality)),
-              onTap: () => Navigator.pop(sheetContext, quality),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+              child: Text(
+                message,
+                style: Theme.of(sheetContext).textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
             ),
-        ],
+            for (final quality in sortedQualities)
+              ListTile(
+                leading: Icon(
+                  bundle ? Icons.movie_outlined : Icons.download_outlined,
+                ),
+                title: Text('${quality}p'),
+                subtitle: Text(
+                  bundle
+                      ? '${_qualityDescription(quality)} · одним файлом'
+                      : _qualityDescription(quality),
+                ),
+                onTap: () => Navigator.pop(
+                  sheetContext,
+                  DownloadSelection(quality: quality, bundle: bundle),
+                ),
+              ),
+            const Divider(height: 1),
+            SwitchListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+              value: bundle,
+              onChanged: (value) => setSheetState(() => bundle = value),
+              title: const Text('Одним файлом'),
+              subtitle: const Text(
+                'Склеить серию в один MP4: так её можно смотреть без сети и '
+                'транслировать на телевизор.',
+              ),
+            ),
+          ],
+        ),
       ),
     ),
   );

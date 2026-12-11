@@ -39,7 +39,10 @@ double _detailPosterWidth(BuildContext context) {
         media.padding.bottom -
         kToolbarHeight -
         _detailBodyPadding.vertical;
-    return (available / 1.5).clamp(140.0, 360.0);
+    // Fill the free height, but never eat more than 45% of the window width so
+    // the text column keeps a comfortable measure.
+    final maxWidth = media.size.width * 0.45;
+    return (available / 1.5).clamp(140.0, maxWidth < 140.0 ? 140.0 : maxWidth);
   }
   return (media.size.width * 0.30).clamp(108.0, 216.0);
 }

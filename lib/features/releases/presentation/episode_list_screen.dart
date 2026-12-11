@@ -1,6 +1,7 @@
 import 'package:dream_cast/app/widgets/app_error_view.dart';
 import 'package:dream_cast/core/database/app_database.dart';
 import 'package:dream_cast/core/database/database_providers.dart';
+import 'package:dream_cast/core/ui/choice_sheet.dart';
 import 'package:dream_cast/core/ui/tv_focus_ring.dart';
 import 'package:dream_cast/core/ui/tv_focus_scroll.dart';
 import 'package:dream_cast/core/ui/tv_segmented_button.dart';
@@ -487,9 +488,8 @@ Future<void> playEpisode({
   );
   if (openedPreferred || !context.mounted) return;
 
-  showModalBottomSheet<void>(
+  showChoiceSheet<void>(
     context: context,
-    showDragHandle: true,
     builder: (sheetContext) => SafeArea(
       child: Consumer(
         builder: (context, sheetRef, child) {
@@ -715,9 +715,8 @@ Future<DownloadSelection?> showDownloadQualitySheet({
   final theme = Theme.of(context);
   final sortedQualities = [...qualities]..sort((a, b) => b.compareTo(a));
 
-  return showModalBottomSheet<DownloadSelection>(
+  return showChoiceSheet<DownloadSelection>(
     context: context,
-    showDragHandle: true,
     backgroundColor: theme.colorScheme.surfaceContainerHigh,
     builder: (sheetContext) => _DownloadQualitySheet(
       title: title,

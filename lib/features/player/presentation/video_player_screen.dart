@@ -5,6 +5,7 @@ import 'dart:ui' show FontFeature, ImageFilter;
 import 'package:dio/dio.dart';
 import 'package:dream_cast/core/database/database_providers.dart';
 import 'package:dream_cast/core/errors/app_exception.dart';
+import 'package:dream_cast/core/ui/choice_sheet.dart';
 import 'package:dream_cast/core/ui/tv_focus_ring.dart';
 import 'package:dream_cast/core/ui/tv_focus_scroll.dart';
 import 'package:dream_cast/core/ui/tv_support.dart';
@@ -998,9 +999,8 @@ class _PlayerControls extends StatelessWidget {
   }
 
   void _showQualitySheet(BuildContext context) {
-    showModalBottomSheet<void>(
+    showChoiceSheet<void>(
       context: context,
-      showDragHandle: true,
       backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
       builder: (context) => _QualitySheet(
         streams: streams,

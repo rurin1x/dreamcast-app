@@ -27,10 +27,12 @@ final class CastSessionController extends ChangeNotifier {
   Uri? _source;
   Map<String, String> _headers = const {};
   String _title = '';
+  String? _decoder;
   StreamSubscription<CastStatus>? _statusSubscription;
   Timer? _watchdog;
   int _generation = 0;
   bool _disposed = false;
+  bool _hasPlayed = false;
 
   CastTarget? get target => _target;
   CastVideoMode get mode => _mode;
@@ -46,6 +48,13 @@ final class CastSessionController extends ChangeNotifier {
 
   /// Transcoder throughput; values below 1.0 cannot sustain live playback.
   double get transcodeSpeed => _transcoder?.speed ?? 0;
+
+  /// The last line ffmpeg printed, shown when something goes wrong.
+  String? get lastLog {
+    final logs = _transcoder?.recentLogs;
+    if (logs == null || logs.isEmpty) return null;
+    return logs.last;
+  }
 
   /// `HEVC` or `H.264` once the transcode is running, `AV1` for passthrough.
   String? get effectiveCodec => _effectiveCodec;
@@ -72,6 +81,7 @@ final class CastSessionController extends ChangeNotifier {
     _error = null;
     _playerState = CastPlayerState.unknown;
     _effectiveCodec = null;
+    _hasPlayed = false;
     _phase = CastPhase.connecting;
     _notify();
 
@@ -80,6 +90,7 @@ final class CastSessionController extends ChangeNotifier {
     _statusSubscription = client.status.listen((status) {
       if (generation != _generation) return;
       _playerState = status.state;
+      if (status.state == CastPlayerState.playing) _hasPlayed = true;
       if (status.error != null) {
         _error = status.error;
         _phase = CastPhase.failed;
@@ -150,40 +161,75 @@ final class CastSessionController extends ChangeNotifier {
     );
     _transcoder = transcoder;
 
-    final prefersHevc = mode != CastVideoMode.h264;
-    await transcoder.start(
-      source: source,
-      headers: headers,
-      videoCodec: prefersHevc ? 'hevc_mediacodec' : 'h264_mediacodec',
-    );
-    var ready = await _waitForPlaylist(
-      workDir,
-      transcoder,
-      generation: generation,
-    );
-    if (ready) {
-      _effectiveCodec = prefersHevc ? 'HEVC' : 'H.264';
-    } else if (prefersHevc) {
+    final attempts = <_TranscodeAttempt>[
+      if (mode == CastVideoMode.hevc) ...[
+        // Hardware AV1 decode is the only way to keep 1080p real time on a
+        // phone; dav1d is the software safety net.
+        const _TranscodeAttempt(
+          'av1_mediacodec',
+          'hevc_mediacodec',
+          null,
+          'HEVC',
+        ),
+        const _TranscodeAttempt('libdav1d', 'hevc_mediacodec', null, 'HEVC'),
+        const _TranscodeAttempt(
+          'libdav1d',
+          'h264_mediacodec',
+          720,
+          'H.264 720p',
+        ),
+      ] else ...[
+        const _TranscodeAttempt(
+          'av1_mediacodec',
+          'h264_mediacodec',
+          null,
+          'H.264',
+        ),
+        const _TranscodeAttempt('libdav1d', 'h264_mediacodec', null, 'H.264'),
+        const _TranscodeAttempt(
+          'libdav1d',
+          'h264_mediacodec',
+          720,
+          'H.264 720p',
+        ),
+      ],
+    ];
+
+    var ready = false;
+    for (final attempt in attempts) {
       if (generation != _generation) return;
-      // Some phones refuse the HEVC encoder; H.264 is bigger but everywhere.
       if (kDebugMode) {
-        debugPrint('[cast] HEVC failed: ${transcoder.failure}');
+        debugPrint('[cast] trying ${attempt.label} via ${attempt.decoder}');
       }
-      await transcoder.stop();
-      await _clearDirectory(workDir);
       await transcoder.start(
         source: source,
         headers: headers,
-        videoCodec: 'h264_mediacodec',
+        videoCodec: attempt.encoder,
+        decoder: attempt.decoder,
+        scaleHeight: attempt.scaleHeight,
       );
       ready = await _waitForPlaylist(
         workDir,
         transcoder,
         generation: generation,
+        timeout: attempt.decoder == 'av1_mediacodec'
+            ? const Duration(seconds: 20)
+            : const Duration(seconds: 35),
       );
       if (ready) {
-        _effectiveCodec = 'H.264';
+        _effectiveCodec = attempt.label;
+        _decoder = attempt.decoder;
+        break;
       }
+      if (generation != _generation) return;
+      if (kDebugMode) {
+        debugPrint(
+          '[cast] ${attempt.label} failed: ${transcoder.failure} '
+          '${transcoder.recentLogs.isEmpty ? '' : transcoder.recentLogs.last}',
+        );
+      }
+      await transcoder.stop();
+      await _clearDirectory(workDir);
     }
     if (!ready) {
       throw const CastException(
@@ -231,6 +277,11 @@ final class CastSessionController extends ChangeNotifier {
             'устройства в одной сети Wi-Fi и на телефоне выключен VPN.',
           ),
         );
+        return;
+      }
+      if (!_hasPlayed && waited > const Duration(seconds: 25)) {
+        timer.cancel();
+        unawaited(_recover(generation));
       }
     });
   }
@@ -250,23 +301,49 @@ final class CastSessionController extends ChangeNotifier {
         source == null) {
       return;
     }
-    if (_effectiveCodec != 'HEVC') {
+    final next = switch (_effectiveCodec) {
+      'HEVC' => _TranscodeAttempt(
+        _decoder ?? 'libdav1d',
+        'hevc_mediacodec',
+        720,
+        'HEVC 720p',
+      ),
+      'HEVC 720p' => const _TranscodeAttempt(
+        'libdav1d',
+        'h264_mediacodec',
+        720,
+        'H.264 720p',
+      ),
+      'H.264' => const _TranscodeAttempt(
+        'libdav1d',
+        'h264_mediacodec',
+        720,
+        'H.264 720p',
+      ),
+      _ => null,
+    };
+    if (next == null) {
       await _failWith(
         'Перекодирование остановилось. Попробуйте режим «AV1 — как есть» '
         'или запустите видео на телефоне.',
       );
       return;
     }
-    if (kDebugMode) debugPrint('[cast] encoder stalled, retrying as H.264');
+    if (kDebugMode) {
+      debugPrint('[cast] retrying as ${next.label} via ${next.decoder}');
+    }
     try {
       await transcoder.stop();
       await _clearDirectory(workDir);
       await transcoder.start(
         source: source,
         headers: _headers,
-        videoCodec: 'h264_mediacodec',
+        videoCodec: next.encoder,
+        decoder: next.decoder,
+        scaleHeight: next.scaleHeight,
       );
-      _effectiveCodec = 'H.264';
+      _effectiveCodec = next.label;
+      _decoder = next.decoder;
       _notify();
       final ready = await _waitForPlaylist(
         workDir,
@@ -280,6 +357,11 @@ final class CastSessionController extends ChangeNotifier {
           'или запустите видео на телефоне.',
         );
         return;
+      }
+      try {
+        await client.stopPlayback();
+      } on Object {
+        // The old session may already be gone.
       }
       await client.load(
         url: server.baseUri.resolve('index.m3u8'),
@@ -305,7 +387,7 @@ final class CastSessionController extends ChangeNotifier {
     Directory dir,
     CastTranscoder transcoder, {
     required int generation,
-    int minSegments = 2,
+    int minSegments = 3,
     Duration timeout = const Duration(seconds: 35),
   }) async {
     final playlist = File('${dir.path}/index.m3u8');
@@ -347,6 +429,7 @@ final class CastSessionController extends ChangeNotifier {
     _error = null;
     _playerState = CastPlayerState.unknown;
     _effectiveCodec = null;
+    _hasPlayed = false;
     _phase = CastPhase.idle;
     if (hadSession) _notify();
   }
@@ -444,4 +527,19 @@ final class CastSessionController extends ChangeNotifier {
     unawaited(_teardown());
     super.dispose();
   }
+}
+
+/// One way to turn the source into HLS: decoder, encoder and optional downscale.
+final class _TranscodeAttempt {
+  const _TranscodeAttempt(
+    this.decoder,
+    this.encoder,
+    this.scaleHeight,
+    this.label,
+  );
+
+  final String decoder;
+  final String encoder;
+  final int? scaleHeight;
+  final String label;
 }

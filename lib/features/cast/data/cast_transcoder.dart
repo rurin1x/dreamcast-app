@@ -37,9 +37,13 @@ final class CastTranscoder {
   int _lastReportedSecond = -1;
   int _lastTimeMs = 0;
   double _speed = 0;
+  final _recentLogs = <String>[];
   DateTime _lastProgressAt = DateTime.now();
 
   bool get isRunning => _session != null;
+
+  /// The last lines ffmpeg printed, for the diagnostics panel.
+  List<String> get recentLogs => List.unmodifiable(_recentLogs);
 
   /// How many seconds of video the encoder has produced so far.
   int get transcodedSeconds =>
@@ -66,17 +70,22 @@ final class CastTranscoder {
     required Uri source,
     required Map<String, String> headers,
     required String videoCodec,
+    String decoder = 'libdav1d',
+    int? scaleHeight,
     int frameRate = 24,
   }) async {
     _failure = null;
     _lastReportedSecond = -1;
     _lastTimeMs = 0;
     _speed = 0;
+    _recentLogs.clear();
     _lastProgressAt = DateTime.now();
     final command = _buildCommand(
       source: source,
       headers: headers,
       videoCodec: videoCodec,
+      decoder: decoder,
+      scaleHeight: scaleHeight,
       frameRate: frameRate,
     );
     onLog?.call('ffmpeg $command');
@@ -92,12 +101,16 @@ final class CastTranscoder {
         _session = null;
       },
       (Log log) {
-        final message = log.getMessage();
+        final message = log.getMessage().trim();
+        if (message.isNotEmpty) {
+          _recentLogs.add(message);
+          if (_recentLogs.length > 20) _recentLogs.removeAt(0);
+        }
         if (message.contains('Error') ||
             message.contains('error') ||
             message.contains('Unable') ||
             message.contains('Invalid')) {
-          onLog?.call(message.trim());
+          onLog?.call(message);
         }
       },
       (statistics) {
@@ -134,6 +147,8 @@ final class CastTranscoder {
     required Uri source,
     required Map<String, String> headers,
     required String videoCodec,
+    required String decoder,
+    required int? scaleHeight,
     required int frameRate,
   }) {
     final headerLines = headers.entries
@@ -150,7 +165,11 @@ final class CastTranscoder {
         ? ''
         : '-headers "$headerLines" ';
     final isHevc = videoCodec == 'hevc_mediacodec';
-    final bitrate = isHevc ? '6000k' : '8000k';
+    final scaled = scaleHeight != null;
+    final bitrate = isHevc
+        ? (scaled ? '3000k' : '6000k')
+        : (scaled ? '5000k' : '8000k');
+    final scaleArgument = scaleHeight == null ? '' : '-vf scale=-2:$scaleHeight ';
     final gop = (frameRate * 2).clamp(24, 120);
     final outputPath = output.path.replaceAll('\\', '/');
     // MediaCodec encoders only work through the NDK in async mode, otherwise
@@ -158,9 +177,9 @@ final class CastTranscoder {
     return '-y -hide_banner -nostdin -loglevel warning '
         '$headerArgument'
         '-probesize 5M -analyzeduration 8M '
-        '-c:v libdav1d -i "${source.toString()}" '
+        '-c:v $decoder -i "${source.toString()}" '
         '-map 0:v:0 -map 0:a:0? -sn -dn '
-        '-pix_fmt yuv420p '
+        '$scaleArgument-pix_fmt yuv420p '
         '-c:v $videoCodec -b:v $bitrate '
         '-ndk_codec 1 -ndk_async 1 '
         '-g $gop -keyint_min $gop '

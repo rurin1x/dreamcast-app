@@ -506,6 +506,7 @@ class _SessionStatus extends StatelessWidget {
           if (controller.phase == CastPhase.casting) ...[
             const SizedBox(height: 10),
             Text(
+              'Кодек: ${controller.effectiveCodec ?? '…'} · '
               'ТВ: ${_playerStateLabel(controller.playerState)} · '
               'запросов: ${controller.receiverRequests} · '
               'перекодировано: ${controller.transcodedSeconds} с'
@@ -514,6 +515,18 @@ class _SessionStatus extends StatelessWidget {
                 color: colors.onSurfaceVariant,
               ),
             ),
+            if (controller.lastLog != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                'ffmpeg: ${controller.lastLog}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                  fontSize: 11,
+                ),
+              ),
+            ],
           ],
           if (controller.phase == CastPhase.preparing) ...[
             const SizedBox(height: 10),

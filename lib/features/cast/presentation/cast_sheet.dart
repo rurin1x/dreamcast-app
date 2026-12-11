@@ -1,10 +1,8 @@
 import 'dart:async';
 
-import 'package:dream_cast/app/bootstrap/dream_cast_app.dart';
 import 'package:dream_cast/features/cast/application/cast_session_controller.dart';
 import 'package:dream_cast/features/cast/data/cast_client.dart';
 import 'package:dream_cast/features/cast/data/cast_discovery.dart';
-import 'package:dream_cast/features/cast/data/cast_transcoder.dart';
 import 'package:dream_cast/features/cast/domain/cast_target.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,7 +11,6 @@ Future<void> showCastSheet(
   BuildContext context, {
   required CastSessionController controller,
   required Uri source,
-  required Map<String, String> headers,
   required String title,
 }) {
   return showModalBottomSheet<void>(
@@ -22,12 +19,8 @@ Future<void> showCastSheet(
     useSafeArea: true,
     showDragHandle: true,
     backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-    builder: (context) => CastSheet(
-      controller: controller,
-      source: source,
-      headers: headers,
-      title: title,
-    ),
+    builder: (context) =>
+        CastSheet(controller: controller, source: source, title: title),
   );
 }
 
@@ -35,14 +28,12 @@ class CastSheet extends ConsumerStatefulWidget {
   const CastSheet({
     required this.controller,
     required this.source,
-    required this.headers,
     required this.title,
     super.key,
   });
 
   final CastSessionController controller;
   final Uri source;
-  final Map<String, String> headers;
   final String title;
 
   @override
@@ -51,42 +42,17 @@ class CastSheet extends ConsumerStatefulWidget {
 
 class _CastSheetState extends ConsumerState<CastSheet> {
   static const _discovery = CastDiscovery();
-  static const _modeKey = 'cast.video_mode';
 
   List<CastTarget> _targets = const [];
   CastTarget? _selected;
-  CastVideoMode _mode = CastVideoMode.hevc;
   bool _discovering = true;
   String? _discoveryError;
 
   @override
   void initState() {
     super.initState();
-    _mode = _savedMode();
     widget.controller.addListener(_onSessionChanged);
     unawaited(_discover());
-  }
-
-  CastVideoMode _savedMode() {
-    final saved = ref.read(sharedPreferencesProvider).getString(_modeKey);
-    return switch (saved) {
-      'av1' => CastVideoMode.passthroughAv1,
-      'h264' => CastVideoMode.h264,
-      _ => CastVideoMode.hevc,
-    };
-  }
-
-  void _selectMode(CastVideoMode mode) {
-    setState(() => _mode = mode);
-    unawaited(
-      ref
-          .read(sharedPreferencesProvider)
-          .setString(_modeKey, switch (mode) {
-            CastVideoMode.passthroughAv1 => 'av1',
-            CastVideoMode.hevc => 'hevc',
-            CastVideoMode.h264 => 'h264',
-          }),
-    );
   }
 
   @override
@@ -132,8 +98,6 @@ class _CastSheetState extends ConsumerState<CastSheet> {
     await widget.controller.start(
       target: target,
       source: widget.source,
-      headers: widget.headers,
-      mode: _mode,
       title: widget.title,
     );
   }
@@ -188,44 +152,7 @@ class _CastSheetState extends ConsumerState<CastSheet> {
             else ...[
               _buildDevices(theme),
               const SizedBox(height: 20),
-              Text(
-                'Формат передачи',
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const SizedBox(height: 8),
-              _ModeTile(
-                selected: _mode == CastVideoMode.hevc,
-                icon: Icons.hd_outlined,
-                title: 'HEVC — перекодировать на телефоне',
-                subtitle:
-                    'Телефон декодирует AV1 и отправляет HEVC 1080p. '
-                    'Работает на телевизорах без AV1, но расходует батарею.',
-                onTap: busy ? null : () => _selectMode(CastVideoMode.hevc),
-              ),
-              const SizedBox(height: 8),
-              _ModeTile(
-                selected: _mode == CastVideoMode.h264,
-                icon: Icons.memory_outlined,
-                title: 'H.264 — совместимый режим',
-                subtitle:
-                    'Перекодирование в H.264. Больше трафика и нагрузки, '
-                    'зато воспроизведёт любой телевизор.',
-                onTap: busy ? null : () => _selectMode(CastVideoMode.h264),
-              ),
-              const SizedBox(height: 8),
-              _ModeTile(
-                selected: _mode == CastVideoMode.passthroughAv1,
-                icon: Icons.bolt_outlined,
-                title: 'AV1 — как есть',
-                subtitle:
-                    'Без перекодирования, телефон почти не нагружается. '
-                    'Нужен телевизор с поддержкой AV1.',
-                onTap: busy
-                    ? null
-                    : () => _selectMode(CastVideoMode.passthroughAv1),
-              ),
+              _NativeModeNote(colors: colors),
               const SizedBox(height: 20),
               FilledButton.icon(
                 onPressed: _selected == null || busy ? null : _start,
@@ -367,71 +294,45 @@ class _CastSheetState extends ConsumerState<CastSheet> {
   }
 }
 
-class _ModeTile extends StatelessWidget {
-  const _ModeTile({
-    required this.selected,
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
+class _NativeModeNote extends StatelessWidget {
+  const _NativeModeNote({required this.colors});
 
-  final bool selected;
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback? onTap;
+  final ColorScheme colors;
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Material(
-      color: selected
-          ? colors.primaryContainer.withValues(alpha: 0.55)
-          : colors.surfaceContainerHighest,
-      borderRadius: BorderRadius.circular(16),
-      child: InkWell(
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest,
         borderRadius: BorderRadius.circular(16),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(
-                selected ? Icons.check_circle : Icons.radio_button_unchecked,
-                color: selected ? colors.primary : colors.onSurfaceVariant,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(icon, size: 18, color: colors.onSurfaceVariant),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            title,
-                            style: const TextStyle(fontWeight: FontWeight.w700),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      subtitle,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.bolt_outlined, color: colors.primary),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'AV1 — без перекодирования',
+                  style: TextStyle(fontWeight: FontWeight.w700),
                 ),
-              ),
-            ],
+                const SizedBox(height: 4),
+                Text(
+                  'Поток передаётся как есть, телефон не перекодирует видео и '
+                  'почти не расходует батарею. Нужен телевизор с поддержкой AV1.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
+        ],
       ),
     );
   }
@@ -457,10 +358,6 @@ class _SessionStatus extends StatelessWidget {
     final name = controller.target?.name ?? 'телевизор';
     final status = switch (controller.phase) {
       CastPhase.connecting => 'Подключаемся к «$name»…',
-      CastPhase.preparing =>
-        controller.effectiveCodec == null
-            ? 'Готовим поток…'
-            : 'Перекодируем в ${controller.effectiveCodec}…',
       CastPhase.casting => switch (controller.playerState) {
         CastPlayerState.playing => 'Идёт трансляция на «$name»',
         CastPlayerState.buffering => 'Буферизация на «$name»…',
@@ -472,7 +369,6 @@ class _SessionStatus extends StatelessWidget {
     };
     final active =
         controller.phase == CastPhase.connecting ||
-        controller.phase == CastPhase.preparing ||
         controller.phase == CastPhase.casting;
     return Container(
       padding: const EdgeInsets.all(16),
@@ -506,33 +402,7 @@ class _SessionStatus extends StatelessWidget {
           if (controller.phase == CastPhase.casting) ...[
             const SizedBox(height: 10),
             Text(
-              'Кодек: ${controller.effectiveCodec ?? '…'} · '
-              'ТВ: ${_playerStateLabel(controller.playerState)} · '
-              'запросов: ${controller.receiverRequests} · '
-              'перекодировано: ${controller.transcodedSeconds} с'
-              '${controller.transcodeSpeed > 0 ? ' (${controller.transcodeSpeed.toStringAsFixed(1)}×)' : ''}',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: colors.onSurfaceVariant,
-              ),
-            ),
-            if (controller.lastLog != null) ...[
-              const SizedBox(height: 4),
-              Text(
-                'ffmpeg: ${controller.lastLog}',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: colors.onSurfaceVariant,
-                  fontSize: 11,
-                ),
-              ),
-            ],
-          ],
-          if (controller.phase == CastPhase.preparing) ...[
-            const SizedBox(height: 10),
-            Text(
-              'Первые секунды уходят на запуск перекодирования — '
-              'на телевизоре видео появится через 5–15 секунд.',
+              'Кодек: AV1 · ТВ: ${_playerStateLabel(controller.playerState)}',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: colors.onSurfaceVariant,
               ),

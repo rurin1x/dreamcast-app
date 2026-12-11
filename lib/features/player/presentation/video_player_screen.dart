@@ -467,7 +467,6 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       context,
       controller: _castController,
       source: stream.url,
-      headers: stream.headers,
       title: _request.episode.title,
     );
   }

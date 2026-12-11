@@ -129,9 +129,8 @@ final class CastClient {
     });
     await _loadCompleter!.future.timeout(
       const Duration(seconds: 30),
-      onTimeout: () => throw const CastException(
-        'Телевизор не смог воспроизвести поток. Попробуйте другой режим.',
-      ),
+      onTimeout: () =>
+          throw const CastException('Телевизор не смог воспроизвести поток.'),
     );
   }
 
@@ -241,9 +240,8 @@ final class CastClient {
     final type = json['type'];
     if (type == 'LOAD_FAILED' || type == 'INVALID_REQUEST') {
       _loadCompleter?.completeError(
-        const CastException('Телевизор не принял поток. Попробуйте другой режим.'),
+        const CastException('Телевизор не принял поток.'),
       );
-      _emit(const CastStatus(state: CastPlayerState.idle, error: 'load'));
       return;
     }
     if (type != 'MEDIA_STATUS') return;
@@ -303,7 +301,11 @@ final class CastClient {
     _emit(CastStatus(state: CastPlayerState.unknown, error: reason));
   }
 
-  void _send(String destination, String namespace, Map<String, Object?> payload) {
+  void _send(
+    String destination,
+    String namespace,
+    Map<String, Object?> payload,
+  ) {
     final socket = _socket;
     if (socket == null) return;
     final message = CastMessage(

@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dream_cast/features/cast/data/cast_client.dart';
+import 'package:dream_cast/features/cast/data/local_media_server.dart';
 import 'package:dream_cast/features/cast/domain/cast_target.dart';
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 
 enum CastPhase { idle, connecting, casting, failed }
 
@@ -19,6 +21,7 @@ final class CastSessionController extends ChangeNotifier {
   String? _error;
 
   CastClient? _client;
+  LocalMediaServer? _localServer;
   StreamSubscription<CastStatus>? _statusSubscription;
   Timer? _watchdog;
   int _generation = 0;
@@ -84,6 +87,42 @@ final class CastSessionController extends ChangeNotifier {
     }
   }
 
+  /// Casts a file that lives on the phone: the glued single-file episode or an
+  /// offline download.
+  ///
+  /// The file is exposed over a tiny HTTP server bound to the phone's LAN
+  /// address, because the receiver cannot open a `file://` URL. The server
+  /// lives exactly as long as the casting session and is never exposed after
+  /// the playback stops.
+  Future<void> startLocal({
+    required CastTarget target,
+    required File file,
+    required String title,
+  }) async {
+    final LocalMediaServer server;
+    try {
+      server = await LocalMediaServer.start(
+        root: file.parent,
+        entryName: p.basename(file.path),
+      );
+    } on Object catch (error) {
+      await stop();
+      _target = target;
+      _error = error is LocalMediaServerException
+          ? error.message
+          : 'Не удалось открыть файл на телефоне для трансляции.';
+      _phase = CastPhase.failed;
+      _notify();
+      return;
+    }
+    await start(target: target, source: server.uri, title: title);
+    if (_phase == CastPhase.casting) {
+      _localServer = server;
+    } else {
+      await server.stop();
+    }
+  }
+
   /// The receiver answered, but never started playing: on TVs without an AV1
   /// decoder this is the usual outcome, so say it plainly instead of waiting.
   void _startWatchdog(int generation) {
@@ -132,6 +171,13 @@ final class CastSessionController extends ChangeNotifier {
   Future<void> _teardown() async {
     _watchdog?.cancel();
     _watchdog = null;
+
+    final server = _localServer;
+    _localServer = null;
+    if (server != null) {
+      await server.stop();
+    }
+
     final subscription = _statusSubscription;
     _statusSubscription = null;
     await subscription?.cancel();
@@ -154,6 +200,7 @@ final class CastSessionController extends ChangeNotifier {
 
   static String _describe(Object error) {
     if (error is CastException) return error.message;
+    if (error is LocalMediaServerException) return error.message;
     if (error is TimeoutException) {
       return 'Телевизор не ответил вовремя. Проверьте, что он включён.';
     }

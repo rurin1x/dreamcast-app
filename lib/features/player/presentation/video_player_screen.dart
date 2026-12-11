@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show FontFeature, ImageFilter;
 
+import 'package:dio/dio.dart';
 import 'package:dream_cast/core/database/database_providers.dart';
 import 'package:dream_cast/core/ui/tv_focus_ring.dart';
 import 'package:dream_cast/core/ui/tv_support.dart';
 import 'package:dream_cast/features/cast/application/cast_session_controller.dart';
 import 'package:dream_cast/features/cast/presentation/cast_sheet.dart';
+import 'package:dream_cast/features/player/data/hls_bundle_service.dart';
 import 'package:dream_cast/features/player/data/player_providers.dart';
 import 'package:dream_cast/features/player/data/player_pip_service.dart';
 import 'package:dream_cast/features/player/data/stream_preference_providers.dart';
@@ -14,6 +16,7 @@ import 'package:dream_cast/features/player/domain/playback_request.dart';
 import 'package:dream_cast/features/releases/data/release_providers.dart';
 import 'package:dream_cast/features/releases/domain/release.dart';
 import 'package:dream_cast/features/releases/presentation/release_title_formatter.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -68,9 +71,21 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   final _castController = CastSessionController();
   bool _castWasActive = false;
 
+  late final HlsBundleService _bundleService;
+
+  /// The download of a single-file bundle currently running, if any.
+  CancelToken? _bundleCancelToken;
+
+  /// How many player screens exist right now. The bundle cache is wiped only
+  /// when the last one goes away, so a screen that is being disposed can never
+  /// delete the file the next player is already playing.
+  static int _livePlayers = 0;
+
   @override
   void initState() {
     super.initState();
+    _livePlayers++;
+    _bundleService = ref.read(hlsBundleServiceProvider);
     _request = widget.request;
     _currentStream = _request.initialStream;
     _castController.addListener(_onCastChanged);
@@ -85,12 +100,20 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     _uiTimer?.cancel();
     _controlsHideTimer?.cancel();
     _seekFeedbackTimer?.cancel();
+    _bundleCancelToken?.cancel('player-disposed');
     _castController.removeListener(_onCastChanged);
     _castController.dispose();
     PlayerPipService.setModeChangedHandler(null);
     unawaited(PlayerPipService.setEnabled(enabled: false));
     _controller?.removeListener(_onControllerChanged);
     _controller?.dispose();
+    // A full episode is hundreds of megabytes, so the bundle lives only while
+    // the viewer stays in the player.
+    _livePlayers--;
+    if (_livePlayers <= 0) {
+      _livePlayers = 0;
+      unawaited(_bundleService.clear());
+    }
     _rootFocusNode.dispose();
     _playFocusNode.dispose();
     _seekFocusNode.dispose();
@@ -151,6 +174,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
                 _scheduleControlsAutoHide();
               },
               onStreamSelected: _switchStream,
+              onBundleSelected: _selectBundleStream,
               showCast: !tvMode,
               castActive: _castController.isCasting,
               onCast: () => unawaited(_openCastSheet()),
@@ -360,6 +384,92 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       resume: false,
       preservePosition: position,
     );
+  }
+
+  /// Chosen in the quality sheet: build the single file first, play it after.
+  void _selectBundleStream(DreamStream stream) {
+    Navigator.pop(context);
+    unawaited(_startBundlePlayback(stream));
+  }
+
+  /// Downloads the whole rendition and opens the glued file once it is ready.
+  ///
+  /// A determinate Material 3 ring covers the player while the segments are
+  /// fetched; the episode itself starts only when the file is complete, so it
+  /// then plays without a single network stall.
+  Future<void> _startBundlePlayback(DreamStream stream) async {
+    if (_bundleCancelToken != null) return;
+
+    final cancelToken = CancelToken();
+    _bundleCancelToken = cancelToken;
+    final progress = ValueNotifier<HlsBundleProgress?>(null);
+    final controller = _controller;
+    final wasPlaying = controller?.value.isPlaying ?? false;
+    if (wasPlaying) unawaited(controller!.pause());
+
+    BuildContext? dialogContext;
+    final dialogClosed = showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) {
+        dialogContext = context;
+        return _BundleDownloadDialog(
+          progress: progress,
+          onCancel: () {
+            if (!cancelToken.isCancelled) cancelToken.cancel('user');
+            Navigator.of(context).pop();
+          },
+        );
+      },
+    );
+
+    void closeDialog() {
+      final context = dialogContext;
+      if (context != null && context.mounted) Navigator.of(context).pop();
+    }
+
+    try {
+      final file = await _bundleService.build(
+        stream: stream,
+        cancelToken: cancelToken,
+        onProgress: (value) => progress.value = value,
+      );
+      closeDialog();
+      await dialogClosed;
+      if (!mounted) return;
+
+      final position = _controller?.value.position;
+      final bundle = DreamStream(
+        id: 'bundle_${stream.episodeId}_${stream.quality}',
+        releaseId: stream.releaseId,
+        episodeId: stream.episodeId,
+        url: Uri.file(file.path),
+        type: DreamStreamType.mp4,
+        quality: stream.quality,
+      );
+      await _saveProgress();
+      await _initialize(
+        stream: bundle,
+        resume: false,
+        preservePosition: position,
+      );
+    } catch (error) {
+      closeDialog();
+      await dialogClosed;
+      if (!mounted) return;
+      final message = error is HlsBundleException
+          ? error.message
+          : cancelToken.isCancelled
+          ? 'Скачивание отменено.'
+          : 'Не удалось собрать файл: $error';
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+      if (wasPlaying) unawaited(_controller?.play());
+    } finally {
+      if (_bundleCancelToken == cancelToken) _bundleCancelToken = null;
+      progress.dispose();
+    }
   }
 
   void _handlePipModeChanged(bool active) {
@@ -652,6 +762,8 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         episodeQueue: _request.episodeQueue,
       );
       await _initialize(stream: preferred, resume: true);
+      // The previous episode's bundle is not needed any more.
+      unawaited(_bundleService.clear());
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -731,6 +843,7 @@ class _PlayerControls extends StatelessWidget {
     required this.onSeek,
     required this.onSeekRelative,
     required this.onStreamSelected,
+    required this.onBundleSelected,
     required this.showCast,
     required this.castActive,
     required this.onCast,
@@ -749,6 +862,7 @@ class _PlayerControls extends StatelessWidget {
   final ValueChanged<Duration> onSeek;
   final ValueChanged<Duration> onSeekRelative;
   final ValueChanged<DreamStream> onStreamSelected;
+  final ValueChanged<DreamStream> onBundleSelected;
   final bool showCast;
   final bool castActive;
   final VoidCallback onCast;
@@ -843,6 +957,7 @@ class _PlayerControls extends StatelessWidget {
         streams: streams,
         currentStream: currentStream,
         onStreamSelected: onStreamSelected,
+        onBundleSelected: onBundleSelected,
       ),
     );
   }
@@ -858,11 +973,13 @@ class _QualitySheet extends StatefulWidget {
     required this.streams,
     required this.currentStream,
     required this.onStreamSelected,
+    required this.onBundleSelected,
   });
 
   final List<DreamStream> streams;
   final DreamStream? currentStream;
   final ValueChanged<DreamStream> onStreamSelected;
+  final ValueChanged<DreamStream> onBundleSelected;
 
   @override
   State<_QualitySheet> createState() => _QualitySheetState();
@@ -873,6 +990,27 @@ class _QualitySheetState extends State<_QualitySheet> {
 
   FocusNode _nodeOf(int index) =>
       _nodes.putIfAbsent(index, () => FocusNode(debugLabel: 'quality-$index'));
+
+  /// The stream the single-file option builds: the HLS rendition closest to
+  /// 1080p. Everything else in the list is played straight from the network.
+  DreamStream? _bundleCandidate() {
+    DreamStream? best;
+    for (final stream in widget.streams) {
+      if (stream.type != DreamStreamType.hls) continue;
+      if (stream.url.isScheme('file')) continue;
+      if (best == null) {
+        best = stream;
+        continue;
+      }
+      final distance = (stream.quality - 1080).abs();
+      final bestDistance = (best.quality - 1080).abs();
+      if (distance < bestDistance ||
+          (distance == bestDistance && stream.quality > best.quality)) {
+        best = stream;
+      }
+    }
+    return best;
+  }
 
   @override
   void dispose() {
@@ -902,16 +1040,28 @@ class _QualitySheetState extends State<_QualitySheet> {
     if (current == null) return KeyEventResult.ignored;
 
     final next = current + (down ? 1 : -1);
-    if (next < 0 || next >= widget.streams.length) {
+    if (next < 0 || next > _rowCount() - 1) {
       return KeyEventResult.handled;
     }
     _nodeOf(next).requestFocus();
     return KeyEventResult.handled;
   }
 
+  int _rowCount() =>
+      widget.streams.length + (_bundleCandidate() != null ? 1 : 0);
+
+  int _autofocusIndex() {
+    final current = widget.currentStream;
+    if (current == null) return 0;
+    final index = widget.streams.indexOf(current);
+    return index < 0 ? 0 : index;
+  }
+
   @override
   Widget build(BuildContext context) {
     final isTv = isTenFootUi(context);
+    final bundle = _bundleCandidate();
+    final autofocusIndex = _autofocusIndex();
     final rows = <Widget>[
       Padding(
         padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
@@ -930,7 +1080,7 @@ class _QualitySheetState extends State<_QualitySheet> {
             selected: widget.streams[index] == widget.currentStream,
             // The remote lands on the active stream, so `OK` is predictable
             // right after the sheet opens.
-            autofocus: isTv && widget.streams[index] == widget.currentStream,
+            autofocus: isTv && index == autofocusIndex,
             onTap: () => widget.onStreamSelected(widget.streams[index]),
             leading: Icon(
               widget.streams[index] == widget.currentStream
@@ -944,6 +1094,21 @@ class _QualitySheetState extends State<_QualitySheet> {
             subtitle: Text(widget.streams[index].url.host),
           ),
         ),
+      if (bundle != null) ...[
+        const Divider(height: 24),
+        TvFocusOutline(
+          borderRadius: BorderRadius.circular(18),
+          child: ListTile(
+            focusNode: isTv ? _nodeOf(widget.streams.length) : null,
+            onTap: () => widget.onBundleSelected(bundle),
+            leading: const Icon(Icons.download_for_offline_outlined),
+            title: Text('${bundle.quality}p • одним файлом'),
+            subtitle: const Text(
+              'Скачать серию целиком и смотреть без буферизации',
+            ),
+          ),
+        ),
+      ],
     ];
 
     final content = isTv
@@ -968,6 +1133,74 @@ class _QualitySheetState extends State<_QualitySheet> {
               child: content,
             )
           : content,
+    );
+  }
+}
+
+/// Determinate Material 3 progress for the "single file" download.
+///
+/// The dialog cannot be dismissed while the file is being built: the viewer
+/// either waits for the ready file or cancels the download explicitly.
+class _BundleDownloadDialog extends StatelessWidget {
+  const _BundleDownloadDialog({required this.progress, required this.onCancel});
+
+  final ValueListenable<HlsBundleProgress?> progress;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final isTv = isTenFootUi(context);
+    return PopScope(
+      canPop: false,
+      child: AlertDialog(
+        icon: const Icon(Icons.download_for_offline_outlined),
+        title: const Text('Скачивание серии'),
+        content: ValueListenableBuilder<HlsBundleProgress?>(
+          valueListenable: progress,
+          builder: (context, value, _) {
+            final fraction = value?.fraction;
+            final percent = fraction == null ? null : (fraction * 100).round();
+            final size = value == null ? null : _formatBytes(value.bytes);
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 72,
+                  height: 72,
+                  child: CircularProgressIndicator(
+                    value: fraction,
+                    strokeWidth: 6,
+                  ),
+                ),
+                const SizedBox(height: 20),
+                Text(
+                  percent == null
+                      ? 'Готовим плейлист…'
+                      : size == null
+                      ? 'Скачано $percent%'
+                      : 'Скачано $percent% • $size',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Файл собирается целиком — просмотр начнётся сразу '
+                  'после загрузки.',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            );
+          },
+        ),
+        actions: [
+          TextButton(
+            autofocus: isTv,
+            onPressed: onCancel,
+            child: const Text('Отмена'),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -1512,4 +1745,13 @@ String _formatDuration(Duration duration) {
   final minutes = normalized.inMinutes.remainder(60).toString().padLeft(2, '0');
   final seconds = normalized.inSeconds.remainder(60).toString().padLeft(2, '0');
   return hours > 0 ? '$hours:$minutes:$seconds' : '$minutes:$seconds';
+}
+
+String _formatBytes(int bytes) {
+  if (bytes < 1024) return '$bytes Б';
+  final kb = bytes / 1024;
+  if (kb < 1024) return '${kb.toStringAsFixed(1)} КБ';
+  final mb = kb / 1024;
+  if (mb < 1024) return '${mb.toStringAsFixed(1)} МБ';
+  return '${(mb / 1024).toStringAsFixed(1)} ГБ';
 }

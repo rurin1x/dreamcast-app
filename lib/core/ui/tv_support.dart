@@ -26,6 +26,16 @@ bool isTenFootUi(BuildContext context) =>
     TvModeScope.of(context) ||
     MediaQuery.maybeNavigationModeOf(context) == NavigationMode.directional;
 
+/// The release details put the poster on the left and the title, buttons and
+/// description in a column on the right on a TV. Landscape windows get the very
+/// same arrangement — phones, tablets and unfolded foldables alike — while
+/// portrait keeps the compact stacked layout.
+bool usesWideDetailLayout(BuildContext context) {
+  if (isTenFootUi(context)) return true;
+  final size = MediaQuery.sizeOf(context);
+  return size.width > size.height;
+}
+
 /// Cards are kept readable on a 1080p TV (≈960dp wide) by using more,
 /// slightly wider columns than the phone defaults.
 ///

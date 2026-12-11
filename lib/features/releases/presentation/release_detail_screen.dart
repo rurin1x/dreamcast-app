@@ -52,11 +52,14 @@ class _ReleaseDetailScreenState extends ConsumerState<ReleaseDetailScreen> {
   Widget build(BuildContext context) {
     final detailState = ref.watch(releaseDetailProvider(widget.release));
     final isTv = isTenFootUi(context);
+    final wide = usesWideDetailLayout(context);
 
     return Scaffold(
       // A floating button can not be reached with a D-pad once the focus has
       // left it, so on a TV the same action lives inside the scrollable body.
-      floatingActionButton: isTv
+      // Landscape windows follow the TV arrangement and put the play button
+      // into the body row as well.
+      floatingActionButton: wide
           ? null
           : detailState.maybeWhen(
               data: (data) => FloatingActionButton.extended(
@@ -92,7 +95,8 @@ class _ReleaseDetailScreenState extends ConsumerState<ReleaseDetailScreen> {
                   release: widget.release,
                   detail: detail,
                   expanded: _descriptionExpanded,
-                  onWatch: isTv
+                  isTv: isTv,
+                  onWatch: wide
                       ? () => _showEpisodeList(context, detail)
                       : null,
                   onToggleDescription: () {
@@ -102,7 +106,7 @@ class _ReleaseDetailScreenState extends ConsumerState<ReleaseDetailScreen> {
                   },
                 ),
               ),
-              SliverToBoxAdapter(child: SizedBox(height: isTv ? 8 : 104)),
+              SliverToBoxAdapter(child: SizedBox(height: wide ? 8 : 104)),
             ],
           );
         },
@@ -147,6 +151,7 @@ class _DetailBody extends StatelessWidget {
     required this.detail,
     required this.expanded,
     required this.onToggleDescription,
+    required this.isTv,
     this.onWatch,
   });
 
@@ -155,8 +160,12 @@ class _DetailBody extends StatelessWidget {
   final bool expanded;
   final VoidCallback onToggleDescription;
 
-  /// Set on TV, where the play action has to sit inside the scrollable body to
-  /// stay reachable with a D-pad.
+  /// True only on a ten-foot UI: the icon-only bookmark picker and the
+  /// autofocused play button are TV affordances.
+  final bool isTv;
+
+  /// Set where the play action sits inside the scrollable body instead of a
+  /// floating button: on a TV and on a wide touch screen.
   final VoidCallback? onWatch;
 
   @override
@@ -164,7 +173,7 @@ class _DetailBody extends StatelessWidget {
     final theme = Theme.of(context);
     final description = detail.description ?? release.description;
     final watchAction = onWatch;
-    final isTv = watchAction != null;
+    final wide = usesWideDetailLayout(context);
 
     final poster = SizedBox(
       width: _detailPosterWidth(context),
@@ -220,34 +229,39 @@ class _DetailBody extends StatelessWidget {
       ],
     );
 
-    final actions = Row(
-      children: [
-        if (watchAction != null) ...[
-          SizedBox(
-            width: 260,
-            child: FilledButton.icon(
-              autofocus: true,
-              onPressed: watchAction,
-              icon: const Icon(Icons.play_arrow),
-              label: const Text('Смотреть'),
-              style: FilledButton.styleFrom(
-                minimumSize: const Size(64, 56),
-                textStyle: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-        ],
-        if (isTv)
-          _BookmarkStatusButton(release: release)
-        else
-          Expanded(child: _BookmarkStatusButton(release: release)),
-        const SizedBox(width: 10),
-        _EpisodeNotificationButton(release: release),
-      ],
+    final playButton = FilledButton.icon(
+      autofocus: isTv,
+      onPressed: watchAction,
+      icon: const Icon(Icons.play_arrow),
+      label: const Text('Смотреть'),
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(64, 56),
+        textStyle: theme.textTheme.titleMedium?.copyWith(
+          fontWeight: FontWeight.w700,
+        ),
+      ),
     );
+
+    // The wide arrangement keeps the TV row of buttons under the title. A
+    // [Wrap] instead of a [Row] is only a safety net: on a narrow unfoldable
+    // column the bell drops to the next line rather than overflowing.
+    final actions = wide
+        ? Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              if (watchAction != null) SizedBox(width: 260, child: playButton),
+              _BookmarkStatusButton(release: release, compact: true),
+              _EpisodeNotificationButton(release: release),
+            ],
+          )
+        : Row(
+            children: [
+              Expanded(child: _BookmarkStatusButton(release: release)),
+              const SizedBox(width: 10),
+              _EpisodeNotificationButton(release: release),
+            ],
+          );
 
     final descriptionBlock = description?.trim().isNotEmpty == true
         ? Column(
@@ -279,10 +293,11 @@ class _DetailBody extends StatelessWidget {
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-      // On a TV the poster stays on the left, and the title, the metadata, the
-      // actions and the description share the right column. That keeps the text
-      // at a readable width and puts the description right under the buttons.
-      child: isTv
+      // The TV and every landscape window share one arrangement: the poster
+      // stays on the left, and the title, the metadata, the actions and the
+      // description share the right column. That keeps the text at a readable
+      // width and puts the description right under the buttons.
+      child: wide
           ? Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -322,9 +337,13 @@ class _DetailBody extends StatelessWidget {
 }
 
 class _BookmarkStatusButton extends ConsumerWidget {
-  const _BookmarkStatusButton({required this.release});
+  const _BookmarkStatusButton({required this.release, this.compact = false});
 
   final DreamRelease release;
+
+  /// Icon-only form, used wherever the button shares a row with the play button
+  /// (the TV and any landscape window). A labelled button does not fit there.
+  final bool compact;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -333,17 +352,14 @@ class _BookmarkStatusButton extends ConsumerWidget {
     final status = ref.watch(releaseBookmarkProvider(releaseId));
     final controller = ref.read(releaseBookmarkProvider(releaseId).notifier);
     final label = status?.label ?? 'Добавить в закладки';
-    // On a TV the label does not fit next to the notification bell, and only an
-    // icon keeps the row balanced; the tooltip still explains the action.
-    final isTv = isTenFootUi(context);
 
     final button = Material(
       color: theme.colorScheme.secondaryContainer,
       borderRadius: BorderRadius.circular(18),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: isTv ? () => _showStatusSheet(context, status) : null,
-        child: isTv
+        onTap: compact ? () => _showStatusSheet(context, status) : null,
+        child: compact
             ? SizedBox(
                 width: 56,
                 height: 50,
@@ -390,8 +406,9 @@ class _BookmarkStatusButton extends ConsumerWidget {
 
     // A popup menu can not draw a focus outline around its entries and its
     // Material highlight is invisible from the sofa, so on a TV the choices are
-    // shown in a sheet instead.
-    if (isTv) {
+    // shown in a sheet instead. The icon-only button on any wide screen uses
+    // the same sheet, which is just as usable by touch.
+    if (compact) {
       return TvFocusOutline(
         borderRadius: BorderRadius.circular(20),
         child: Tooltip(message: label, child: button),

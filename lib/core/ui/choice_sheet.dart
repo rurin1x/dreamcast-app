@@ -10,6 +10,9 @@ import 'package:flutter/material.dart';
 BoxConstraints choiceSheetConstraints(BuildContext context) {
   final height = MediaQuery.sizeOf(context).height;
   return BoxConstraints(
+    // Material 3 caps a modal sheet at 640dp wide; keep that look while the
+    // sheet grows in height.
+    maxWidth: 640,
     maxHeight: height * (isTenFootUi(context) ? 0.92 : 0.9),
   );
 }

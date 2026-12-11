@@ -267,7 +267,8 @@ class _GridSettingsSheet extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final columns = ref.watch(appUiPreferencesProvider).homeGridColumns;
+    final preferred = ref.watch(appUiPreferencesProvider).homeGridColumns;
+    final columns = preferred ?? releaseColumnsFor(context, fallback: 3);
     final controller = ref.read(appUiPreferencesProvider.notifier);
     final theme = Theme.of(context);
 
@@ -300,8 +301,11 @@ class _GridSettingsSheet extends ConsumerWidget {
                   label: '3',
                 ),
                 TvSegment(value: 4, icon: Icons.grid_view, label: '4'),
+                TvSegment(value: 5, icon: Icons.dashboard_outlined, label: '5'),
+                TvSegment(value: 6, icon: Icons.apps, label: '6'),
               ],
               selected: columns,
+              autofocusValue: isTenFootUi(context) ? columns : null,
               onSelectionChanged: (value) {
                 controller.setHomeGridColumns(value);
                 Navigator.pop(context);
@@ -327,7 +331,8 @@ class _ReleaseSliverGrid extends ConsumerWidget {
         .homeGridColumns;
     final crossAxisCount = releaseColumnsFor(
       context,
-      fallback: preferredColumns,
+      fallback: 3,
+      preferred: preferredColumns,
     );
     final tv = isTenFootUi(context);
 

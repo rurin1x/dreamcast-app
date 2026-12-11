@@ -28,7 +28,16 @@ bool isTenFootUi(BuildContext context) =>
 
 /// Cards are kept readable on a 1080p TV (≈960dp wide) by using more,
 /// slightly wider columns than the phone defaults.
-int releaseColumnsFor(BuildContext context, {required int fallback}) {
+///
+/// [preferred] is the column count chosen in the grid settings sheet. It is
+/// honoured on every form factor, including TVs, where the count would
+/// otherwise be derived from the screen width alone.
+int releaseColumnsFor(
+  BuildContext context, {
+  required int fallback,
+  int? preferred,
+}) {
+  if (preferred != null) return preferred.clamp(1, 12);
   if (!isTenFootUi(context)) return fallback;
   final width = MediaQuery.sizeOf(context).width;
   return (width / 165).floor().clamp(4, 9);

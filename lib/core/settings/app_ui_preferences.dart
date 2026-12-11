@@ -13,7 +13,10 @@ final class AppUiPreferences {
   });
 
   final bool isSupportBannerHidden;
-  final int homeGridColumns;
+
+  /// Columns picked in the home grid settings sheet, or `null` to let the
+  /// screen size decide (three cards on a phone, the TV keeps its wider grid).
+  final int? homeGridColumns;
 
   AppUiPreferences copyWith({
     bool? isSupportBannerHidden,
@@ -28,17 +31,21 @@ final class AppUiPreferences {
 }
 
 final class AppUiPreferencesController extends Notifier<AppUiPreferences> {
+  /// How many cards one home row may hold. Phone and TV share the range so a
+  /// choice made on one form factor stays meaningful on the other.
+  static const homeGridColumnsRange = (min: 3, max: 6);
+
   static const _supportBannerHiddenKey = 'ui.support_banner_hidden';
   static const _homeGridColumnsKey = 'ui.home_grid_columns';
 
   @override
   AppUiPreferences build() {
     final prefs = ref.watch(sharedPreferencesProvider);
-    final columns = prefs.getInt(_homeGridColumnsKey) ?? 3;
+    final columns = prefs.getInt(_homeGridColumnsKey);
 
     return AppUiPreferences(
       isSupportBannerHidden: prefs.getBool(_supportBannerHiddenKey) ?? false,
-      homeGridColumns: columns == 4 ? 4 : 3,
+      homeGridColumns: columns == null ? null : _normalize(columns),
     );
   }
 
@@ -50,10 +57,13 @@ final class AppUiPreferencesController extends Notifier<AppUiPreferences> {
   }
 
   Future<void> setHomeGridColumns(int columns) async {
-    final normalized = columns == 4 ? 4 : 3;
+    final normalized = _normalize(columns);
     await ref
         .read(sharedPreferencesProvider)
         .setInt(_homeGridColumnsKey, normalized);
     state = state.copyWith(homeGridColumns: normalized);
   }
+
+  static int _normalize(int columns) =>
+      columns.clamp(homeGridColumnsRange.min, homeGridColumnsRange.max);
 }

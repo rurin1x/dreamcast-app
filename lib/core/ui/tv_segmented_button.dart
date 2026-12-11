@@ -24,6 +24,7 @@ class TvSegmentedButton<T> extends StatelessWidget {
     required this.onSelectionChanged,
     this.showSelectedIcon = true,
     this.minHeight = 48,
+    this.autofocusValue,
     super.key,
   });
 
@@ -33,22 +34,27 @@ class TvSegmentedButton<T> extends StatelessWidget {
   final bool showSelectedIcon;
   final double minHeight;
 
+  /// The segment that grabs the focus when the control appears. Set it on a TV
+  /// so the remote presses land on the current choice instead of the first one.
+  final T? autofocusValue;
+
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
+    return Wrap(
+      spacing: 4,
+      runSpacing: 6,
       children: [
-        for (var index = 0; index < segments.length; index++) ...[
-          if (index > 0) const SizedBox(width: 4),
+        for (final segment in segments)
           _TvSegmentTile<T>(
-            key: ValueKey(segments[index].value),
-            segment: segments[index],
-            selected: segments[index].value == selected,
+            key: ValueKey(segment.value),
+            segment: segment,
+            selected: segment.value == selected,
             showSelectedIcon: showSelectedIcon,
             minHeight: minHeight,
-            onTap: () => onSelectionChanged(segments[index].value),
+            autofocus:
+                autofocusValue != null && segment.value == autofocusValue,
+            onTap: () => onSelectionChanged(segment.value),
           ),
-        ],
       ],
     );
   }
@@ -61,6 +67,7 @@ class _TvSegmentTile<T> extends StatefulWidget {
     required this.showSelectedIcon,
     required this.minHeight,
     required this.onTap,
+    this.autofocus = false,
     super.key,
   });
 
@@ -68,6 +75,7 @@ class _TvSegmentTile<T> extends StatefulWidget {
   final bool selected;
   final bool showSelectedIcon;
   final double minHeight;
+  final bool autofocus;
   final VoidCallback onTap;
 
   @override
@@ -123,6 +131,7 @@ class _TvSegmentTileState<T> extends State<_TvSegmentTile<T>> {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           focusNode: _focusNode,
+          autofocus: widget.autofocus,
           onTap: widget.onTap,
           focusColor: Colors.transparent,
           hoverColor: Colors.transparent,

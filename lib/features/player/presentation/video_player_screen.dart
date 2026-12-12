@@ -1212,6 +1212,9 @@ class _BundleDownloadDialog extends StatelessWidget {
             final fraction = value?.fraction;
             final percent = fraction == null ? null : (fraction * 100).round();
             final size = value == null ? null : _formatBytes(value.bytes);
+            // All segments are on disk: the service now writes the index and
+            // glues the parts, which takes a few more seconds.
+            final gluing = fraction != null && fraction >= 1;
             return Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -1219,13 +1222,15 @@ class _BundleDownloadDialog extends StatelessWidget {
                   width: 72,
                   height: 72,
                   child: CircularProgressIndicator(
-                    value: fraction,
+                    value: gluing ? null : fraction,
                     strokeWidth: 6,
                   ),
                 ),
                 const SizedBox(height: 20),
                 Text(
-                  percent == null
+                  gluing
+                      ? 'Склеиваем серию в один файл…'
+                      : percent == null
                       ? 'Готовим плейлист…'
                       : size == null
                       ? 'Скачано $percent%'
@@ -1235,8 +1240,12 @@ class _BundleDownloadDialog extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Файл собирается целиком — просмотр начнётся сразу '
-                  'после загрузки.',
+                  gluing
+                      ? 'Загрузка закончена, осталось немного подождать: '
+                            'серия склеивается в один MP4.'
+                      : 'После загрузки нужно ещё немного подождать — '
+                            'серия склеивается в один MP4, и только потом '
+                            'начнётся просмотр.',
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.bodySmall,
                 ),

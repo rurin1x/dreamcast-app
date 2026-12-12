@@ -1,4 +1,6 @@
 import 'package:dream_cast/core/database/database_providers.dart';
+import 'package:dream_cast/core/network/dio_provider.dart';
+import 'package:dream_cast/features/player/data/hls_bundle_service.dart';
 import 'package:dream_cast/features/player/data/playback_repository.dart';
 import 'package:dream_cast/features/player/domain/playback_position.dart';
 import 'package:dream_cast/features/player/domain/playback_request.dart';
@@ -7,6 +9,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 final playbackRepositoryProvider = Provider<PlaybackRepository>(
   (ref) => PlaybackRepository(ref.watch(appDatabaseProvider)),
+);
+
+final hlsBundleServiceProvider = Provider<HlsBundleService>(
+  (ref) => HlsBundleService(ref.watch(dioProvider)),
 );
 
 final continueWatchingProvider = StreamProvider<List<ContinueWatchingItem>>(

@@ -1,6 +1,11 @@
 import 'package:dream_cast/app/widgets/app_error_view.dart';
 import 'package:dream_cast/core/database/app_database.dart';
 import 'package:dream_cast/core/database/database_providers.dart';
+import 'package:dream_cast/core/ui/choice_sheet.dart';
+import 'package:dream_cast/core/ui/tv_focus_ring.dart';
+import 'package:dream_cast/core/ui/tv_focus_scroll.dart';
+import 'package:dream_cast/core/ui/tv_segmented_button.dart';
+import 'package:dream_cast/core/ui/tv_support.dart';
 import 'package:dream_cast/features/downloads/data/download_providers.dart';
 import 'package:dream_cast/features/downloads/data/download_service.dart';
 import 'package:dream_cast/features/player/data/player_providers.dart';
@@ -11,6 +16,7 @@ import 'package:dream_cast/features/releases/domain/release.dart';
 import 'package:dream_cast/features/releases/presentation/release_list_providers.dart';
 import 'package:dream_cast/features/releases/presentation/widgets/stale_cache_banner.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -68,7 +74,12 @@ class _EpisodeListScreenState extends ConsumerState<EpisodeListScreen> {
                 onSortChanged: (value) => setState(() => _ascending = value),
                 onDownloadAll: queue.isEmpty
                     ? null
-                    : () => _downloadAllEpisodes(context, queue),
+                    : () => startEpisodesDownload(
+                        context: context,
+                        ref: ref,
+                        release: widget.detail.release,
+                        episodes: queue,
+                      ),
               ),
               Expanded(
                 child: visible.isEmpty && offlineOnly
@@ -92,38 +103,6 @@ class _EpisodeListScreenState extends ConsumerState<EpisodeListScreen> {
         },
       ),
     );
-  }
-
-  Future<void> _downloadAllEpisodes(
-    BuildContext context,
-    List<DreamEpisode> episodes,
-  ) async {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Добавляем ${episodes.length} серий в загрузки...'),
-      ),
-    );
-
-    final requests = <DreamEpisodeDownloadRequest>[];
-    for (final episode in episodes) {
-      try {
-        final streamsData = await ref.read(
-          episodeStreamsProvider(episode).future,
-        );
-        final stream = pickDownloadStream(streamsData.value);
-        if (stream == null) continue;
-        requests.add(
-          DreamEpisodeDownloadRequest(episode: episode, stream: stream),
-        );
-      } catch (_) {
-        // Ошибка одной серии не должна останавливать очередь целиком.
-      }
-    }
-
-    if (requests.isEmpty) return;
-    await ref
-        .read(downloadServiceProvider)
-        .startBatchDownload(release: widget.detail.release, requests: requests);
   }
 }
 
@@ -156,22 +135,22 @@ class _EpisodeToolbar extends StatelessWidget {
             ),
           ),
           const Spacer(),
-          SegmentedButton<bool>(
+          TvSegmentedButton<bool>(
             showSelectedIcon: false,
             segments: const [
-              ButtonSegment(
+              TvSegment(
                 value: true,
                 tooltip: 'По возрастанию',
-                icon: Icon(Icons.arrow_downward, size: 18),
+                icon: Icons.arrow_downward,
               ),
-              ButtonSegment(
+              TvSegment(
                 value: false,
                 tooltip: 'По убыванию',
-                icon: Icon(Icons.arrow_upward, size: 18),
+                icon: Icons.arrow_upward,
               ),
             ],
-            selected: {ascending},
-            onSelectionChanged: (value) => onSortChanged(value.first),
+            selected: ascending,
+            onSelectionChanged: onSortChanged,
           ),
           const SizedBox(width: 8),
           IconButton.filledTonal(
@@ -473,7 +452,9 @@ Future<void> playEpisode({
       releaseId: release.id,
       episodeId: episode.id,
       url: Uri.file(downloaded.localFilePath),
-      type: DreamStreamType.hls,
+      type: downloaded.localFilePath.toLowerCase().endsWith('.mp4')
+          ? DreamStreamType.mp4
+          : DreamStreamType.hls,
       quality: downloaded.streamQuality,
     );
 
@@ -507,9 +488,8 @@ Future<void> playEpisode({
   );
   if (openedPreferred || !context.mounted) return;
 
-  showModalBottomSheet<void>(
+  showChoiceSheet<void>(
     context: context,
-    showDragHandle: true,
     builder: (sheetContext) => SafeArea(
       child: Consumer(
         builder: (context, sheetRef, child) {
@@ -564,7 +544,11 @@ Future<void> startEpisodeDownload({
   try {
     final streamsData = await ref.read(episodeStreamsProvider(episode).future);
     final hlsStreams = streamsData.value
-        .where((stream) => stream.type == DreamStreamType.hls)
+        .where(
+          (stream) =>
+              stream.type == DreamStreamType.hls &&
+              !stream.url.isScheme('file'),
+        )
         .toList();
 
     if (hlsStreams.isEmpty) {
@@ -578,22 +562,25 @@ Future<void> startEpisodeDownload({
 
     if (!context.mounted) return;
     final qualities = hlsStreams.map((stream) => stream.quality).toSet();
-    final selectedQuality = qualities.length <= 1
-        ? qualities.first
-        : await showDownloadQualitySheet(
-            context: context,
-            title: 'Скачать серию',
-            message: episode.title,
-            qualities: qualities.toList(),
-          );
-    if (selectedQuality == null) return;
+    final selection = await showDownloadQualitySheet(
+      context: context,
+      title: 'Скачать серию',
+      message: episode.title,
+      qualities: qualities.toList(),
+    );
+    if (selection == null) return;
 
-    final stream = pickDownloadStream(hlsStreams, selectedQuality);
+    final stream = pickDownloadStream(hlsStreams, selection.quality);
     if (stream == null) return;
 
     await ref
         .read(downloadServiceProvider)
-        .startDownload(release: release, episode: episode, stream: stream);
+        .startDownload(
+          release: release,
+          episode: episode,
+          stream: stream,
+          bundle: true,
+        );
     scaffoldMessenger.showSnackBar(
       SnackBar(content: Text('Серия «${episode.title}» добавлена в загрузки.')),
     );
@@ -602,6 +589,78 @@ Future<void> startEpisodeDownload({
       SnackBar(content: Text('Не удалось подготовить загрузку: $error')),
     );
   }
+}
+
+/// Adds every [episodes] entry to the offline queue in one go.
+///
+/// The quality and the format are chosen once for the whole batch, so "download
+/// all" produces the same kind of files as a single download.
+Future<void> startEpisodesDownload({
+  required BuildContext context,
+  required WidgetRef ref,
+  required DreamRelease release,
+  required List<DreamEpisode> episodes,
+}) async {
+  if (episodes.isEmpty) return;
+
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(content: Text('Готовим список ${episodes.length} серий…')),
+  );
+
+  final hlsByEpisode = <DreamEpisode, List<DreamStream>>{};
+  final qualities = <int>{};
+  for (final episode in episodes) {
+    try {
+      final streamsData = await ref.read(
+        episodeStreamsProvider(episode).future,
+      );
+      final hlsStreams = streamsData.value
+          .where(
+            (stream) =>
+                stream.type == DreamStreamType.hls &&
+                !stream.url.isScheme('file'),
+          )
+          .toList();
+      if (hlsStreams.isEmpty) continue;
+      hlsByEpisode[episode] = hlsStreams;
+      qualities.addAll(hlsStreams.map((stream) => stream.quality));
+    } catch (_) {
+      // Ошибка одной серии не должна останавливать очередь целиком.
+    }
+  }
+
+  if (hlsByEpisode.isEmpty || !context.mounted) return;
+
+  final selection = await showDownloadQualitySheet(
+    context: context,
+    title: 'Скачать все серии',
+    message: '${hlsByEpisode.length} серий',
+    qualities: qualities.toList(),
+  );
+  if (selection == null) return;
+
+  final requests = <DreamEpisodeDownloadRequest>[];
+  for (final entry in hlsByEpisode.entries) {
+    final stream = pickDownloadStream(entry.value, selection.quality);
+    if (stream == null) continue;
+    requests.add(
+      DreamEpisodeDownloadRequest(
+        episode: entry.key,
+        stream: stream,
+        bundle: true,
+      ),
+    );
+  }
+  if (requests.isEmpty) return;
+
+  await ref
+      .read(downloadServiceProvider)
+      .startBatchDownload(release: release, requests: requests);
+
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(content: Text('Добавляем ${requests.length} серий в загрузки...')),
+  );
 }
 
 Future<void> confirmDeleteDownload({
@@ -637,7 +696,17 @@ Future<void> confirmDeleteDownload({
   }
 }
 
-Future<int?> showDownloadQualitySheet({
+final class DownloadSelection {
+  const DownloadSelection(this.quality);
+
+  final int quality;
+}
+
+/// Asks which quality to download.
+///
+/// Offline episodes are always glued into one MP4: it plays without a network
+/// and is the only shape the local player and the cast receiver can open.
+Future<DownloadSelection?> showDownloadQualitySheet({
   required BuildContext context,
   required String title,
   required String message,
@@ -646,44 +715,149 @@ Future<int?> showDownloadQualitySheet({
   final theme = Theme.of(context);
   final sortedQualities = [...qualities]..sort((a, b) => b.compareTo(a));
 
-  return showModalBottomSheet<int?>(
+  return showChoiceSheet<DownloadSelection>(
     context: context,
-    showDragHandle: true,
     backgroundColor: theme.colorScheme.surfaceContainerHigh,
-    builder: (sheetContext) => SafeArea(
-      child: ListView(
-        shrinkWrap: true,
-        padding: const EdgeInsets.only(bottom: 16),
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-            child: Text(
-              title,
-              style: Theme.of(
-                sheetContext,
-              ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-            child: Text(
-              message,
-              style: Theme.of(sheetContext).textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-          for (final quality in sortedQualities)
-            ListTile(
-              leading: const Icon(Icons.download_outlined),
-              title: Text('${quality}p'),
-              subtitle: Text(_qualityDescription(quality)),
-              onTap: () => Navigator.pop(sheetContext, quality),
-            ),
-        ],
-      ),
+    builder: (sheetContext) => _DownloadQualitySheet(
+      title: title,
+      message: message,
+      qualities: sortedQualities,
     ),
   );
+}
+
+/// Quality picker of an offline download.
+///
+/// On a TV the rows are chained manually for the same reason as in the
+/// player's quality sheet: the surrounding scroll view would otherwise swallow
+/// the D-pad, and neither the list nor the focus would ever move.
+class _DownloadQualitySheet extends StatefulWidget {
+  const _DownloadQualitySheet({
+    required this.title,
+    required this.message,
+    required this.qualities,
+  });
+
+  final String title;
+  final String message;
+  final List<int> qualities;
+
+  @override
+  State<_DownloadQualitySheet> createState() => _DownloadQualitySheetState();
+}
+
+class _DownloadQualitySheetState extends State<_DownloadQualitySheet> {
+  final _nodes = <int, FocusNode>{};
+
+  FocusNode _nodeOf(int index) =>
+      _nodes.putIfAbsent(index, () => FocusNode(debugLabel: 'download-$index'));
+
+  @override
+  void dispose() {
+    for (final node in _nodes.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  KeyEventResult _handleKey(KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    final down = key == LogicalKeyboardKey.arrowDown;
+    final up = key == LogicalKeyboardKey.arrowUp;
+    if (!down && !up) return KeyEventResult.ignored;
+
+    final primary = FocusManager.instance.primaryFocus;
+    int? current;
+    for (final entry in _nodes.entries) {
+      if (entry.value == primary) {
+        current = entry.key;
+        break;
+      }
+    }
+    if (current == null) return KeyEventResult.ignored;
+
+    final next = current + (down ? 1 : -1);
+    if (next < 0 || next >= widget.qualities.length) {
+      return KeyEventResult.handled;
+    }
+    final node = _nodeOf(next);
+    node.requestFocus();
+    revealFocusedRow(node, movingForward: down);
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isTv = isTenFootUi(context);
+    final rows = <Widget>[
+      Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+        child: Text(
+          widget.title,
+          style: theme.textTheme.titleLarge?.copyWith(
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+        child: Text(
+          widget.message,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ),
+      for (var index = 0; index < widget.qualities.length; index++)
+        TvFocusOutline(
+          borderRadius: BorderRadius.circular(18),
+          child: ListTile(
+            focusNode: isTv ? _nodeOf(index) : null,
+            autofocus: isTv && index == 0,
+            onFocusChange: isTv
+                ? (focused) {
+                    if (focused) revealFocusedRow(_nodeOf(index));
+                  }
+                : null,
+            leading: const Icon(Icons.download_outlined),
+            title: Text('${widget.qualities[index]}p'),
+            subtitle: Text(_qualityDescription(widget.qualities[index])),
+            onTap: () => Navigator.pop(
+              context,
+              DownloadSelection(widget.qualities[index]),
+            ),
+          ),
+        ),
+    ];
+
+    final content = isTv
+        ? SingleChildScrollView(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: rows,
+            ),
+          )
+        : ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.only(bottom: 16),
+            children: rows,
+          );
+
+    return SafeArea(
+      child: isTv
+          ? Focus(
+              canRequestFocus: false,
+              onKeyEvent: (node, event) => _handleKey(event),
+              child: content,
+            )
+          : content,
+    );
+  }
 }
 
 DreamStream? pickDownloadStream(List<DreamStream> streams, [int? quality]) {

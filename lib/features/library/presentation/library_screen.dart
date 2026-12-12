@@ -1,4 +1,5 @@
 import 'package:dream_cast/app/widgets/app_empty_state.dart';
+import 'package:dream_cast/core/ui/tv_support.dart';
 import 'package:dream_cast/features/library/data/release_bookmark_providers.dart';
 import 'package:dream_cast/features/releases/domain/release.dart';
 import 'package:dream_cast/features/releases/presentation/widgets/release_card.dart';
@@ -79,16 +80,20 @@ class LibraryStatusScreen extends ConsumerWidget {
                   sliver: SliverGrid.builder(
                     itemCount: entries.length,
                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: _gridColumns(context),
+                      crossAxisCount: releaseColumnsFor(
+                        context,
+                        fallback: _gridColumns(context),
+                      ),
                       mainAxisSpacing: 8,
                       crossAxisSpacing: 6,
-                      childAspectRatio: 0.49,
+                      childAspectRatio: releaseCardAspectFor(context),
                     ),
                     itemBuilder: (context, index) {
                       final release = entries[index].release;
                       return ReleaseCard(
                         release: release,
                         onTap: () => _openRelease(context, release),
+                        autofocus: isTenFootUi(context) && index == 0,
                       );
                     },
                   ),

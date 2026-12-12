@@ -2,16 +2,22 @@ import 'dart:async';
 
 import 'package:dream_cast/core/database/app_database.dart';
 import 'package:dream_cast/core/logging/app_logger.dart';
+import 'package:dream_cast/core/platform/device_form_factor.dart';
 import 'package:dream_cast/features/notifications/data/episode_notification_service.dart';
 import 'package:dream_cast/features/notifications/data/episode_notification_worker.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 final class AppBootstrapResult {
-  const AppBootstrapResult({required this.preferences, required this.database});
+  const AppBootstrapResult({
+    required this.preferences,
+    required this.database,
+    required this.deviceFormFactor,
+  });
 
   final SharedPreferences preferences;
   final AppDatabase database;
+  final DeviceFormFactor deviceFormFactor;
 }
 
 final class AppBootstrap {
@@ -23,6 +29,7 @@ final class AppBootstrap {
 
     final preferences = await SharedPreferences.getInstance();
     final database = AppDatabase();
+    final deviceFormFactor = await DeviceFormFactor.detect();
     try {
       await EpisodeNotificationScheduler.initialize();
     } catch (error, stackTrace) {
@@ -32,7 +39,11 @@ final class AppBootstrap {
     }
     unawaited(_startBackgroundServices(preferences));
 
-    return AppBootstrapResult(preferences: preferences, database: database);
+    return AppBootstrapResult(
+      preferences: preferences,
+      database: database,
+      deviceFormFactor: deviceFormFactor,
+    );
   }
 
   static Future<void> _startBackgroundServices(

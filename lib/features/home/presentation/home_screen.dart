@@ -1,6 +1,9 @@
 import 'package:dream_cast/app/widgets/app_empty_state.dart';
 import 'package:dream_cast/app/widgets/app_error_view.dart';
 import 'package:dream_cast/core/settings/app_ui_preferences.dart';
+import 'package:dream_cast/core/ui/tv_focus_ring.dart';
+import 'package:dream_cast/core/ui/tv_segmented_button.dart';
+import 'package:dream_cast/core/ui/tv_support.dart';
 import 'package:dream_cast/features/notifications/data/episode_notification_history_providers.dart';
 import 'package:dream_cast/features/player/data/player_providers.dart';
 import 'package:dream_cast/features/player/domain/playback_request.dart';
@@ -186,42 +189,61 @@ class _SupportBanner extends ConsumerWidget {
     if (prefs.isSupportBannerHidden) return const SizedBox.shrink();
 
     final theme = Theme.of(context);
+    final radius = BorderRadius.circular(12);
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
       child: Material(
         color: theme.colorScheme.secondaryContainer,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: radius,
         clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: () => _openSource(context),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.code_rounded,
-                  color: theme.colorScheme.onSecondaryContainer,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    'Приложение имеет открытый исходный код и распространяется по лицензии GPLv3. Исходный код можно посмотреть на GitHub. Нажмите на уведомление для просмотра.',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSecondaryContainer,
-                      fontWeight: FontWeight.w600,
+        // The close button is a sibling of the link, not a child of it: nesting
+        // both focusables left the D-pad unable to show which one `OK` would
+        // press, so the cross looked unreachable on a TV.
+        child: Row(
+          children: [
+            Expanded(
+              child: TvFocusOutline(
+                borderRadius: radius,
+                child: InkWell(
+                  onTap: () => _openSource(context),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.code_rounded,
+                          color: theme.colorScheme.onSecondaryContainer,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            'Приложение имеет открытый исходный код и распространяется по лицензии GPLv3. Исходный код можно посмотреть на GitHub. Нажмите на уведомление для просмотра.',
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: theme.colorScheme.onSecondaryContainer,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
-                IconButton(
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: TvFocusOutline(
+                borderRadius: BorderRadius.circular(24),
+                child: IconButton(
                   tooltip: 'Закрыть',
                   onPressed: () => ref
                       .read(appUiPreferencesProvider.notifier)
                       .hideSupportBanner(),
                   icon: const Icon(Icons.close),
                 ),
-              ],
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );
@@ -245,7 +267,8 @@ class _GridSettingsSheet extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final columns = ref.watch(appUiPreferencesProvider).homeGridColumns;
+    final preferred = ref.watch(appUiPreferencesProvider).homeGridColumns;
+    final columns = preferred ?? releaseColumnsFor(context, fallback: 3);
     final controller = ref.read(appUiPreferencesProvider.notifier);
     final theme = Theme.of(context);
 
@@ -270,22 +293,21 @@ class _GridSettingsSheet extends ConsumerWidget {
               ),
             ),
             const SizedBox(height: 16),
-            SegmentedButton<int>(
+            TvSegmentedButton<int>(
               segments: const [
-                ButtonSegment(
+                TvSegment(
                   value: 3,
-                  icon: Icon(Icons.view_column_outlined),
-                  label: Text('3'),
+                  icon: Icons.view_column_outlined,
+                  label: '3',
                 ),
-                ButtonSegment(
-                  value: 4,
-                  icon: Icon(Icons.grid_view),
-                  label: Text('4'),
-                ),
+                TvSegment(value: 4, icon: Icons.grid_view, label: '4'),
+                TvSegment(value: 5, icon: Icons.dashboard_outlined, label: '5'),
+                TvSegment(value: 6, icon: Icons.apps, label: '6'),
               ],
-              selected: {columns},
-              onSelectionChanged: (selection) {
-                controller.setHomeGridColumns(selection.first);
+              selected: columns,
+              autofocusValue: isTenFootUi(context) ? columns : null,
+              onSelectionChanged: (value) {
+                controller.setHomeGridColumns(value);
                 Navigator.pop(context);
               },
             ),
@@ -304,7 +326,15 @@ class _ReleaseSliverGrid extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final crossAxisCount = ref.watch(appUiPreferencesProvider).homeGridColumns;
+    final preferredColumns = ref
+        .watch(appUiPreferencesProvider)
+        .homeGridColumns;
+    final crossAxisCount = releaseColumnsFor(
+      context,
+      fallback: 3,
+      preferred: preferredColumns,
+    );
+    final tv = isTenFootUi(context);
 
     return SliverPadding(
       padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
@@ -314,11 +344,15 @@ class _ReleaseSliverGrid extends ConsumerWidget {
           crossAxisCount: crossAxisCount,
           mainAxisSpacing: 8,
           crossAxisSpacing: 6,
-          childAspectRatio: 0.49,
+          childAspectRatio: releaseCardAspectFor(context),
         ),
         itemBuilder: (context, index) {
           final release = releases[index];
-          return ReleaseCard(release: release, onTap: () => onTap(release));
+          return ReleaseCard(
+            release: release,
+            onTap: () => onTap(release),
+            autofocus: tv && index == 0,
+          );
         },
       ),
     );
@@ -425,85 +459,92 @@ class _ContinueWatchingCard extends StatelessWidget {
 
     return SizedBox(
       width: 268,
-      child: Material(
-        color: theme.colorScheme.surfaceContainerLow,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: borderColor),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(10),
-            child: Row(
-              children: [
-                SizedBox(
-                  width: 58,
-                  child: ReleasePoster(
-                    imageUrl: item.posterUrl,
-                    borderRadius: 8,
+      child: TvFocusOutline(
+        borderRadius: BorderRadius.circular(12),
+        // Without an outline the remote focus sits on this card invisibly while
+        // it walks from the grid up to the GPL banner.
+        child: Material(
+          color: theme.colorScheme.surfaceContainerLow,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(color: borderColor),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 58,
+                    child: ReleasePoster(
+                      imageUrl: item.posterUrl,
+                      borderRadius: 8,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        item.releaseTitle,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                          height: 1.1,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '${item.episodeOrdinal} серия • ${_formatPosition(item.position)}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      const Spacer(),
-                      if (progress != null)
-                        LinearProgressIndicator(
-                          value: progress,
-                          minHeight: 3,
-                          borderRadius: BorderRadius.circular(99),
-                        )
-                      else
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
                         Text(
-                          'Прогресс сохранён',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.primary,
+                          item.releaseTitle,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            height: 1.1,
                           ),
                         ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 6),
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    border: Border.all(color: theme.colorScheme.outlineVariant),
-                    color: theme.colorScheme.primaryContainer.withValues(
-                      alpha: 0.45,
+                        const SizedBox(height: 4),
+                        Text(
+                          '${item.episodeOrdinal} серия • ${_formatPosition(item.position)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const Spacer(),
+                        if (progress != null)
+                          LinearProgressIndicator(
+                            value: progress,
+                            minHeight: 3,
+                            borderRadius: BorderRadius.circular(99),
+                          )
+                        else
+                          Text(
+                            'Прогресс сохранён',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: theme.colorScheme.primary,
+                            ),
+                          ),
+                      ],
                     ),
                   ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(7),
-                    child: Icon(
-                      Icons.play_arrow,
-                      size: 22,
-                      color: theme.colorScheme.onPrimaryContainer,
+                  const SizedBox(width: 6),
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: theme.colorScheme.outlineVariant,
+                      ),
+                      color: theme.colorScheme.primaryContainer.withValues(
+                        alpha: 0.45,
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(7),
+                      child: Icon(
+                        Icons.play_arrow,
+                        size: 22,
+                        color: theme.colorScheme.onPrimaryContainer,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:dream_cast/core/database/app_database.dart';
 import 'package:dream_cast/features/downloads/data/download_notification_service.dart';
+import 'package:dream_cast/features/player/data/hls_bundle_service.dart';
 import 'package:dream_cast/features/releases/domain/release.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
@@ -13,7 +14,12 @@ import 'package:path_provider/path_provider.dart';
 
 const downloadEpisodeTaskName = 'dream_cast_download_episode';
 const downloadEpisodeBatchTaskName = 'dream_cast_download_episode_batch';
-const _downloadForegroundPayloadKey = 'download.foreground.payload';
+
+/// Payload of the download foreground task.
+///
+/// The presence of the key also tells other features that a download owns the
+/// single foreground service of the app.
+const downloadForegroundPayloadKey = 'download.foreground.payload';
 const _downloadForegroundServiceId =
     DownloadNotificationService.activeForegroundNotificationId;
 
@@ -26,7 +32,7 @@ final class _DownloadForegroundTaskHandler extends TaskHandler {
   @override
   Future<void> onStart(DateTime timestamp, TaskStarter starter) async {
     final raw = await FlutterForegroundTask.getData<String>(
-      key: _downloadForegroundPayloadKey,
+      key: downloadForegroundPayloadKey,
     );
     if (raw == null || raw.isEmpty) {
       await FlutterForegroundTask.stopService();
@@ -48,9 +54,7 @@ final class _DownloadForegroundTaskHandler extends TaskHandler {
         await DownloadService.runBackgroundTask(input);
       }
     } finally {
-      await FlutterForegroundTask.removeData(
-        key: _downloadForegroundPayloadKey,
-      );
+      await FlutterForegroundTask.removeData(key: downloadForegroundPayloadKey);
       await FlutterForegroundTask.stopService();
     }
   }
@@ -63,8 +67,14 @@ final class _DownloadForegroundTaskHandler extends TaskHandler {
 }
 
 final class DownloadService {
-  DownloadService(this._database, this._dio, {bool useForegroundTask = true})
-    : _useForegroundTask = useForegroundTask;
+  DownloadService(
+    this._database,
+    this._dio, {
+    bool useForegroundTask = true,
+    Future<Directory> Function()? documentsDirectory,
+  }) : _useForegroundTask = useForegroundTask,
+       _documentsDirectory =
+           documentsDirectory ?? getApplicationDocumentsDirectory;
 
   // HLS has many small media segments. Downloading them one by one is very
   // slow, while unlimited parallel requests can overload the server or radio.
@@ -73,6 +83,7 @@ final class DownloadService {
   final AppDatabase _database;
   final Dio _dio;
   final bool _useForegroundTask;
+  final Future<Directory> Function() _documentsDirectory;
   final Map<String, CancelToken> _activeCancelTokens = {};
 
   Future<void> startDownload({
@@ -80,6 +91,7 @@ final class DownloadService {
     required DreamEpisode episode,
     required DreamStream stream,
     DownloadBatch? batch,
+    bool bundle = false,
   }) async {
     final key = _taskKey(release.id, episode.id);
     if (_activeCancelTokens.containsKey(key)) return;
@@ -130,6 +142,7 @@ final class DownloadService {
           episode: episode,
           stream: stream,
           batch: batch,
+          bundle: bundle,
         ),
       );
     }
@@ -234,12 +247,24 @@ final class DownloadService {
     required DreamStream stream,
     DownloadBatch? batch,
     required CancelToken cancelToken,
+    bool bundle = false,
   }) async {
     final key = _taskKey(release.id, episode.id);
     File? tempPlaylist;
     Directory? episodeDir;
 
     try {
+      if (bundle) {
+        await _runBundleDownload(
+          release: release,
+          episode: episode,
+          stream: stream,
+          batch: batch,
+          cancelToken: cancelToken,
+        );
+        return;
+      }
+
       if (stream.type != DreamStreamType.hls) {
         throw StateError(
           'Для офлайн-загрузки сейчас поддерживается только HLS.',
@@ -282,7 +307,7 @@ final class DownloadService {
         total: playlist.segments.length,
       );
 
-      final docDir = await getApplicationDocumentsDirectory();
+      final docDir = await _documentsDirectory();
       final downloadsDir = Directory(p.join(docDir.path, 'downloads'));
       if (!await downloadsDir.exists()) {
         await downloadsDir.create(recursive: true);
@@ -451,6 +476,7 @@ final class DownloadService {
         stream: _streamFromInput(inputData),
         batch: _batchFromInput(inputData),
         cancelToken: CancelToken(),
+        bundle: inputData['bundle'] == true,
       );
       return true;
     } finally {
@@ -495,9 +521,128 @@ final class DownloadService {
         stream: request.stream,
         batch: batch,
         cancelToken: token,
+        bundle: request.bundle,
       );
 
       if (stopOnCancel && token.isCancelled) return;
+    }
+  }
+
+  /// Downloads the rendition and glues it into one playable MP4.
+  ///
+  /// The single file is what the player opens and what the cast sheet hands to
+  /// the TV, so an offline episode can be watched and cast without the HLS
+  /// folder around it.
+  Future<void> _runBundleDownload({
+    required DreamRelease release,
+    required DreamEpisode episode,
+    required DreamStream stream,
+    required DownloadBatch? batch,
+    required CancelToken cancelToken,
+  }) async {
+    if (stream.type != DreamStreamType.hls) {
+      throw StateError('Одним файлом можно скачать только HLS-поток.');
+    }
+
+    final docDir = await _documentsDirectory();
+    final downloadsDir = Directory(p.join(docDir.path, 'downloads'));
+    if (!await downloadsDir.exists()) {
+      await downloadsDir.create(recursive: true);
+    }
+    final basePath = p.join(
+      downloadsDir.path,
+      'ep_${release.id}_${_safeFilePart(episode.id)}_${stream.quality}',
+    );
+
+    await _database.updateDownloadedEpisode(
+      release.id,
+      episode.id,
+      const DownloadedEpisodesCompanion(
+        status: Value('downloading'),
+        fileSize: Value(0),
+        downloadedBytes: Value(0),
+      ),
+    );
+    await _showDownloadNotificationState(
+      release: release,
+      episode: episode,
+      batch: batch,
+    );
+
+    final bundleService = HlsBundleService(_dio);
+    var lastUpdateTime = DateTime.now();
+    var pendingUpdate = Future<void>.value();
+
+    final File file;
+    try {
+      file = await bundleService.downloadTo(
+        stream: stream,
+        basePath: basePath,
+        cancelToken: cancelToken,
+        onProgress: (progress) {
+          final now = DateTime.now();
+          if (now.difference(lastUpdateTime) < const Duration(seconds: 1) &&
+              progress.segment < progress.segmentCount) {
+            return;
+          }
+          lastUpdateTime = now;
+          pendingUpdate = pendingUpdate.then(
+            (_) => _publishBundleProgress(
+              release: release,
+              episode: episode,
+              batch: batch,
+              progress: progress,
+            ),
+          );
+        },
+      );
+    } finally {
+      await pendingUpdate;
+    }
+
+    final size = await file.length();
+    await _database.updateDownloadedEpisode(
+      release.id,
+      episode.id,
+      DownloadedEpisodesCompanion(
+        status: const Value('completed'),
+        localFilePath: Value(file.path),
+        fileSize: Value(size),
+        downloadedBytes: Value(size),
+      ),
+    );
+    await _showDownloadNotificationState(
+      release: release,
+      episode: episode,
+      batch: batch,
+      completed: true,
+    );
+  }
+
+  Future<void> _publishBundleProgress({
+    required DreamRelease release,
+    required DreamEpisode episode,
+    required DownloadBatch? batch,
+    required HlsBundleProgress progress,
+  }) async {
+    try {
+      await _database.updateDownloadedEpisode(
+        release.id,
+        episode.id,
+        DownloadedEpisodesCompanion(
+          fileSize: Value(progress.segmentCount),
+          downloadedBytes: Value(progress.segment),
+        ),
+      );
+      await _showDownloadNotificationState(
+        release: release,
+        episode: episode,
+        batch: batch,
+        downloaded: progress.segment,
+        total: progress.segmentCount,
+      );
+    } catch (_) {
+      // A progress tick must never fail the download itself.
     }
   }
 
@@ -538,7 +683,7 @@ final class DownloadService {
     }
 
     await FlutterForegroundTask.saveData(
-      key: _downloadForegroundPayloadKey,
+      key: downloadForegroundPayloadKey,
       value: jsonEncode({
         'type': type,
         'title': title,
@@ -585,6 +730,7 @@ final class DownloadService {
     required DreamEpisode episode,
     required DreamStream stream,
     DownloadBatch? batch,
+    bool bundle = false,
   }) {
     return {
       'releaseId': release.id,
@@ -604,6 +750,7 @@ final class DownloadService {
       'streamType': stream.type.name,
       'streamQuality': stream.quality,
       'streamHeadersJson': jsonEncode(stream.headers),
+      if (bundle) 'bundle': true,
       if (batch != null) 'batchId': batch.id,
       if (batch != null) 'batchTitle': batch.title,
       if (batch != null) 'batchEpisodeIdsJson': jsonEncode(batch.episodeIds),
@@ -655,6 +802,7 @@ final class DownloadService {
         'headers': request.stream.headers,
         'expiresAt': request.stream.expiresAt?.toIso8601String(),
       },
+      'bundle': request.bundle,
     };
   }
 
@@ -1019,6 +1167,7 @@ final class DownloadService {
             ? null
             : DateTime.tryParse(streamJson['expiresAt'] as String),
       ),
+      bundle: json['bundle'] == true,
     );
   }
 }
@@ -1027,10 +1176,14 @@ final class DreamEpisodeDownloadRequest {
   const DreamEpisodeDownloadRequest({
     required this.episode,
     required this.stream,
+    this.bundle = false,
   });
 
   final DreamEpisode episode;
   final DreamStream stream;
+
+  /// `true` keeps the episode as one glued MP4 instead of an HLS folder.
+  final bool bundle;
 }
 
 final class DownloadBatch {

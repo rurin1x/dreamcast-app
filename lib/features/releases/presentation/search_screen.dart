@@ -1,5 +1,6 @@
 import 'package:dream_cast/app/widgets/app_empty_state.dart';
 import 'package:dream_cast/app/widgets/app_error_view.dart';
+import 'package:dream_cast/core/ui/tv_support.dart';
 import 'package:dream_cast/features/releases/domain/release.dart';
 import 'package:dream_cast/features/releases/presentation/release_list_providers.dart';
 import 'package:dream_cast/features/releases/presentation/widgets/release_card.dart';
@@ -158,12 +159,17 @@ class _SearchBody extends StatelessWidget {
     }
 
     final width = MediaQuery.sizeOf(context).width;
-    final crossAxisCount = switch (width) {
+    final phoneColumns = switch (width) {
       < 420 => 3,
       < 700 => 4,
       < 1000 => 5,
       _ => 6,
     };
+    final crossAxisCount = releaseColumnsFor(
+      context,
+      fallback: phoneColumns,
+    );
+    final tv = isTenFootUi(context);
 
     return Column(
       children: [
@@ -177,13 +183,14 @@ class _SearchBody extends StatelessWidget {
               crossAxisCount: crossAxisCount,
               mainAxisSpacing: 8,
               crossAxisSpacing: 6,
-              childAspectRatio: 0.49,
+              childAspectRatio: releaseCardAspectFor(context),
             ),
             itemBuilder: (context, index) {
               final release = data.items[index];
               return ReleaseCard(
                 release: release,
                 onTap: () => onOpenRelease(release),
+                autofocus: tv && index == 0,
               );
             },
           ),

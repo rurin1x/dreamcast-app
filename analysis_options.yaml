@@ -13,6 +13,8 @@ analyzer:
   exclude:
     - integration_test/**
     - test_driver/**
+    - build/**
+    - android/**
 
 linter:
   # The lint rules applied to this project can be customized in the
